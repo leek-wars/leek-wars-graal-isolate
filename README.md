@@ -63,7 +63,9 @@ exécuter des binaires depuis l'arbre de build :
 
 - `patches/graal.patch` — 2 fixes de build : `delattr(ignore)` inconditionnel de
   `PolyglotIsolateProject.resolveDeps` (casse hors config CI `--native-images`), et skip
-  optionnel du smoke test LLVM (`LW_SKIP_TOOLCHAIN_TEST`).
+  optionnel du smoke test LLVM (`LW_SKIP_TOOLCHAIN_TEST`). Et une correction du générateur
+  du Bytecode DSL de Truffle (chemin lent de `tag.leave`), pour des contextes qui exécutent le
+  même code en parallèle ; détails après réponse de l'amont, à qui elle est signalée.
 - `patches/graaljs.patch` — enregistre le projet mx `com.leekwars.truffle.instrument` + la
   distribution module `LW_INSTRUMENT` dans la suite graal-js ; gaté `LW_ISOLATE_INSTRUMENT=1`,
   l'ajoute aux `additional_image_path_artifacts` de l'image isolate +
