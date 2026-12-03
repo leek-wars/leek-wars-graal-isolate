@@ -21,10 +21,10 @@ index d62dd6d2..e7907a03 100644
                                          'src', meta_pom.name, meta_pom.maven_group_id(), meta_pom.theLicense,
                                          isolate_build_options=isolate_build_options,
 diff --git a/graal-js/mx.graal-js/suite.py b/graal-js/mx.graal-js/suite.py
-index 21277d9e..d30031aa 100644
+index 21277d9e..90b57728 100644
 --- a/graal-js/mx.graal-js/suite.py
 +++ b/graal-js/mx.graal-js/suite.py
-@@ -100,6 +100,18 @@ suite = {
+@@ -100,6 +100,21 @@ suite = {
    },
  
    "projects" : {
@@ -35,6 +35,9 @@ index 21277d9e..d30031aa 100644
 +      "dependencies" : [
 +        "truffle:TRUFFLE_API",
 +      ],
++      "requires" : [
++        "jdk.unsupported",
++      ],
 +      "annotationProcessors" : ["truffle:TRUFFLE_DSL_PROCESSOR"],
 +      "javaCompliance" : "17+",
 +      "workingSets" : "Truffle,JavaScript",
@@ -43,7 +46,7 @@ index 21277d9e..d30031aa 100644
      "com.oracle.truffle.js" : {
        "subDir" : "src",
        "sourceDirs" : ["src"],
-@@ -463,6 +475,26 @@ suite = {
+@@ -463,6 +478,29 @@ suite = {
    },
  
    "distributions" : {
@@ -53,6 +56,9 @@ index 21277d9e..d30031aa 100644
 +        "name" : "com.leekwars.truffle.instrument",
 +        "exports" : [
 +          "com.leekwars.generator.polyglot",
++        ],
++        "requires" : [
++          "jdk.unsupported",
 +        ],
 +      },
 +      "subDir" : "src",

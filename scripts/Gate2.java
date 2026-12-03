@@ -1,3 +1,6 @@
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.time.Duration;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -97,15 +100,67 @@ public class Gate2 {
         return ok;
     }
 
-    /** Vrai si code s'arrete sur l'erreur de l'instrument, budget de 5000 operations dont host deja faites par l'hote. */
-    static boolean limitReached(Context ctx, Value counter, String lang, String code, long host) {
-        counter.execute("turn", 5000, 1.0, host);
+    /**
+     * [9] cellule native de l'hote (execute("attach", adresse, pid)) : l'hote y ecrit ses operations pendant
+     * un appel du guest, comme apres une fonction de combat, sans traverser la frontiere. Relue (et la limite
+     * avec) a la lecture du total par le lecteur, et pour exceeded.
+     * Branchement refuse une 2e fois, apres le premier tour, ou depuis un autre processus.
+     */
+    static boolean hostCell(Engine engine) {
+        boolean ok = true;
+        long pid = ProcessHandle.current().pid();
+        try (Arena arena = Arena.ofConfined(); Context ctx = Context.newBuilder("js").engine(engine).build();
+             Context late = Context.newBuilder("js").engine(engine).build()) {
+            MemorySegment cell = arena.allocate(ValueLayout.JAVA_LONG);
+            Value counter = ctx.getPolyglotBindings().getMember(StatementCounter.BINDING_NAME);
+            Value reader = ctx.getPolyglotBindings().getMember(StatementCounter.READER_BINDING_NAME);
+            ok &= check("js, autre processus refuse", accepted(() -> counter.execute("attach", cell.address(), pid + 1)), false);
+            ok &= check("js, cellule branchee", accepted(() -> counter.execute("attach", cell.address(), pid)), true);
+            ok &= check("js, 2e branchement refuse", accepted(() -> counter.execute("attach", cell.address() + 64, pid)), false);
+            Value lateCounter = late.getPolyglotBindings().getMember(StatementCounter.BINDING_NAME);
+            lateCounter.execute("turn", 5000, 1.0, 0);
+            ok &= check("js, branchement apres le 1er tour refuse", accepted(() -> lateCounter.execute("attach", cell.address(), pid)), false);
+            counter.execute("turn", 5000, 1.0, 0);
+            cell.set(ValueLayout.JAVA_LONG, StatementCounter.HOST_OFFSET, 100L);
+            ctx.eval("js", "x = 1");
+            ok &= check("js, total du lecteur = cellule + compte", reader.execute().asLong() == 100 + counter.execute().asLong(), true);
+            // 4990 operations de l'hote sur 5000 : la limite tombe a quelques operations comptees
+            ctx.getBindings("js").putMember("hostCall", (ProxyExecutable) args -> {
+                cell.set(ValueLayout.JAVA_LONG, StatementCounter.HOST_OFFSET, 4990L);
+                return 0;
+            });
+            // Le prelude lit le total apres chaque appel de l'hote : la limite suit
+            ctx.getBindings("js").putMember("readTotal", reader);
+            ok &= check("js, limite apres lecture du total", stopsOnLimit(ctx, "js", "hostCall(); readTotal(); for (;;) {}"), true);
+            ok &= check("js, depassement vu par exceeded", counter.execute("exceeded").asBoolean(), true);
+            ok &= check("js, host refuse une fois branchee", accepted(() -> counter.execute("host", 0)), false);
+        }
+        return ok;
+    }
+
+    /** Vrai si la commande est acceptee : ni refusee (UnsupportedMessageException), ni repondue faux (attach). */
+    static boolean accepted(java.util.function.Supplier<Value> action) {
+        try {
+            Value result = action.get();
+            return !result.isBoolean() || result.asBoolean();
+        } catch (PolyglotException | UnsupportedOperationException e) {
+            return false;
+        }
+    }
+
+    static boolean stopsOnLimit(Context ctx, String lang, String code) {
         try {
             ctx.eval(lang, code);
             return false;
         } catch (PolyglotException e) {
             return String.valueOf(e.getMessage()).contains(StatementCounter.LIMIT_MESSAGE);
         }
+    }
+
+    /** Vrai si code s'arrete sur l'erreur de l'instrument, budget de 5000 operations dont host deja faites par l'hote. */
+    static boolean limitReached(Context ctx, Value counter, String lang, String code, long host) {
+        counter.execute("turn", 5000, 1.0, host);
+        return stopsOnLimit(ctx, lang, code);
     }
 
     /** Operations natives de code : compte avec le compteur confie a GraalPy, moins sans. */
@@ -309,6 +364,7 @@ public class Gate2 {
             if (!returnsFast(engine, "js", "1n == '9'.repeat(30000)", "false")) failures++;
             if (!returnsFast(engine, "js", "BigInt('0b' + '1'.repeat(30000)).toString(2).length", "30000")) failures++;
             if (!returnsFast(engine, "js", "eval('0b' + '1'.repeat(30000) + 'n').toString(2).length", "30000")) failures++;
+            if (!hostCell(engine)) failures++;
         }
         try (Engine engine = newIsolateEngine("python", true)) {
             if (!refusedFast(engine, "python", "3 ** 60000000", "integer too large")) failures++;
