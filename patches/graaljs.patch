@@ -21,10 +21,10 @@ index d62dd6d2..e7907a03 100644
                                          'src', meta_pom.name, meta_pom.maven_group_id(), meta_pom.theLicense,
                                          isolate_build_options=isolate_build_options,
 diff --git a/graal-js/mx.graal-js/suite.py b/graal-js/mx.graal-js/suite.py
-index 21277d9e..90b57728 100644
+index 21277d9e..5ab67e0d 100644
 --- a/graal-js/mx.graal-js/suite.py
 +++ b/graal-js/mx.graal-js/suite.py
-@@ -100,6 +100,21 @@ suite = {
+@@ -100,6 +100,22 @@ suite = {
    },
  
    "projects" : {
@@ -37,6 +37,7 @@ index 21277d9e..90b57728 100644
 +      ],
 +      "requires" : [
 +        "jdk.unsupported",
++        "java.management",
 +      ],
 +      "annotationProcessors" : ["truffle:TRUFFLE_DSL_PROCESSOR"],
 +      "javaCompliance" : "17+",
@@ -46,7 +47,7 @@ index 21277d9e..90b57728 100644
      "com.oracle.truffle.js" : {
        "subDir" : "src",
        "sourceDirs" : ["src"],
-@@ -463,6 +478,29 @@ suite = {
+@@ -463,6 +479,30 @@ suite = {
    },
  
    "distributions" : {
@@ -59,6 +60,7 @@ index 21277d9e..90b57728 100644
 +        ],
 +        "requires" : [
 +          "jdk.unsupported",
++          "java.management",
 +        ],
 +      },
 +      "subDir" : "src",

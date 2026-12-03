@@ -2,8 +2,10 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
@@ -138,8 +140,31 @@ public class Gate2 {
         return ok;
     }
 
+    /**
+     * [10] temps de GC de l'isolate (execute("gc")) : en ns, croissant, et qui avance quand le guest fait
+     * travailler le GC. Le guest n'a que le lecteur, qui n'a pas la commande.
+     */
+    static boolean gcTime(Engine engine) {
+        boolean ok = true;
+        try (Context ctx = Context.newBuilder("js").engine(engine).build()) {
+            Value counter = ctx.getPolyglotBindings().getMember(StatementCounter.BINDING_NAME);
+            Value reader = ctx.getPolyglotBindings().getMember(StatementCounter.READER_BINDING_NAME);
+            long before = counter.execute("gc").asLong();
+            long after = before;
+            // Le temps de GC est a la milliseconde : on alloue jusqu'a ce qu'il avance, 50 fois au plus
+            for (int i = 0; i < 50 && after == before; i++) {
+                ctx.eval("js", "for (let i = 0; i < 200; i++) { let a = []; for (let j = 0; j < 100000; j++) a.push({j}); }");
+                after = counter.execute("gc").asLong();
+            }
+            ok &= check("[10]", "gc : temps de GC qui avance (" + before + " -> " + after + " ns)", before >= 0 && after > before, true);
+            ok &= check("[10]", "gc : le lecteur du guest rend son total", reader.execute("gc").asLong() == reader.execute().asLong(), true);
+        }
+        return ok;
+    }
+
+
     /** Vrai si la commande est acceptee : ni refusee (UnsupportedMessageException), ni repondue faux (attach). */
-    static boolean accepted(java.util.function.Supplier<Value> action) {
+    static boolean accepted(Supplier<Value> action) {
         try {
             Value result = action.get();
             return !result.isBoolean() || result.asBoolean();
@@ -181,16 +206,25 @@ public class Gate2 {
     }
 
     static boolean check(String what, Object value, Object expected) {
+        return check("[7]", what, value, expected);
+    }
+
+    static boolean check(String section, String what, Object value, Object expected) {
         boolean ok = String.valueOf(value).equals(String.valueOf(expected));
-        System.out.println("[7] " + (ok ? "OK" : "KO") + ": " + what + " -> " + value + (ok ? "" : " (attendu " + expected + ")"));
+        System.out.println(section + " " + (ok ? "OK" : "KO") + ": " + what + " -> " + value + (ok ? "" : " (attendu " + expected + ")"));
         return ok;
     }
 
     static Engine newIsolateEngine(String lang, boolean withCounter) {
+        return newIsolateEngine(lang, withCounter, Map.of());
+    }
+
+    static Engine newIsolateEngine(String lang, boolean withCounter, Map<String, String> options) {
         Engine.Builder b = Engine.newBuilder(lang)
                 .allowExperimentalOptions(true)
                 .option("engine.SpawnIsolate", "true")
-                .option("engine.MaxIsolateMemory", "1024MB");
+                .option("engine.MaxIsolateMemory", "1024MB")
+                .options(options);
         if (withCounter) {
             b.option("lw-statement-counter", "true");
         }
@@ -365,6 +399,7 @@ public class Gate2 {
             if (!returnsFast(engine, "js", "BigInt('0b' + '1'.repeat(30000)).toString(2).length", "30000")) failures++;
             if (!returnsFast(engine, "js", "eval('0b' + '1'.repeat(30000) + 'n').toString(2).length", "30000")) failures++;
             if (!hostCell(engine)) failures++;
+            if (!gcTime(engine)) failures++;
         }
         try (Engine engine = newIsolateEngine("python", true)) {
             if (!refusedFast(engine, "python", "3 ** 60000000", "integer too large")) failures++;
