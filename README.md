@@ -101,14 +101,21 @@ exécuter des binaires depuis l'arbre de build :
   ne compte pas. La boucle `for` du bytecode, déjà comptée
   par l'instrument, rend le sien. Ces opérations s'ajoutent au compteur de l'instrument, que le
   générateur confie au contexte par `__graalpython__.lw_set_operations` (un seul compteur, une seule
-  limite). `__graalpython__.time_millis` (heure réelle) est retiré.
+  limite). `__graalpython__.time_millis` (heure réelle) est retiré. Sous ce compteur, les rappels de
+  weakref ne partent plus au passage du GC (un moment qui ne dépend pas du code, donc un compte non
+  reproductible) : ils attendent `__graalpython__.lw_run_weakref_callbacks()`, que l'hôte appelle en
+  fin de tour.
 - `src/com.leekwars.truffle.instrument/` — l'instrument (copié dans l'arbre graaljs au build). Son
   compteur tient le budget du tour et les opérations de l'hôte (`execute("turn", budget, facteur,
   hôte)`, `execute("host", hôte)`, cf la javadoc de `StatementCounter`) : au-delà, chaque opération
   comptée lève `operation limit reached in Leek Wars`, et l'erreur revient si le guest l'attrape. Le
-  guest ne voit que `lwOperations`, un lecteur du total. Un langage ajoute ses opérations natives dans
-  la cellule {compte, limite} du compteur, obtenue par `Supplier.get`, interface du JDK qui évite toute
-  dépendance à l'instrument.
+  guest ne voit que `lwOperations`, un lecteur du total. L'hôte peut aussi tenir ses opérations dans une
+  cellule native (`execute("cell", adresse, pid)`, avant le premier tour) : l'instrument la relit pour le
+  total, pour `exceeded` et tous les `CHECK_INTERVAL` (1024) opérations comptées au plus, la limite tombe
+  donc avec ce retard au plus. Un langage ajoute ses opérations natives dans la cellule {compte, point de
+  contrôle} du compteur, obtenue par `Supplier.get` ; au-delà du point de contrôle, il revérifie par
+  `BooleanSupplier.getAsBoolean` (vrai : limite atteinte). Deux interfaces du JDK, sans dépendance à
+  l'instrument.
 - `scripts/Gate2.java` — harnais de validation (instrument listé, binding lisible,
   déterminisme, coûts, mémoire retenue lue par l'hôte et depuis un appel guest → hôte).
 - `scripts/Gate3Prod.java` — harnais config PROD (`SandboxPolicy.ISOLATED` + cascade

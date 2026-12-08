@@ -102,7 +102,7 @@ index 6c287f8..014067d 100644
                  }
                  return result;
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/GraalPythonModuleBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/GraalPythonModuleBuiltins.java
-index 81bb52d..eb2b12c 100644
+index 81bb52d..b1d3f01 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/GraalPythonModuleBuiltins.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/GraalPythonModuleBuiltins.java
 @@ -75,6 +75,7 @@ import static com.oracle.graal.python.util.PythonUtils.TS_ENCODING;
@@ -113,7 +113,7 @@ index 81bb52d..eb2b12c 100644
  import java.io.IOException;
  import java.io.InputStreamReader;
  import java.io.PrintWriter;
-@@ -975,13 +976,25 @@ public final class GraalPythonModuleBuiltins extends PythonBuiltins {
+@@ -975,13 +976,54 @@ public final class GraalPythonModuleBuiltins extends PythonBuiltins {
          }
      }
  
@@ -131,6 +131,7 @@ index 81bb52d..eb2b12c 100644
 +        static boolean doIt(Object counter,
 +                        @Bind PythonContext context) {
 +            context.lwOps = cell(counter);
++            context.lwOpsCheck = check(counter);
 +            return context.lwOps != null;
 +        }
 +
@@ -140,6 +141,34 @@ index 81bb52d..eb2b12c 100644
 -            return System.currentTimeMillis();
 +        private static long[] cell(Object counter) {
 +            return counter instanceof Supplier<?> supplier && supplier.get() instanceof long[] cell && cell.length >= 2 ? cell : null;
++        }
++
++        @TruffleBoundary
++        private static java.util.function.BooleanSupplier check(Object counter) {
++            return counter instanceof java.util.function.BooleanSupplier check ? check : null;
++        }
++    }
++
++    // Leek Wars : lw_run_weakref_callbacks(run) lance les rappels de weakref dus pendant le tour (cf
++    // PythonContext.lwWeakrefs) et rend vrai ; run faux : rend seulement s'il y en a en attente. L'hote l'appelle
++    // en fin de tour ; le prelude du generateur la capture puis la retire.
++    @Builtin(name = "lw_run_weakref_callbacks", minNumOfPositionalArgs = 1)
++    @GenerateNodeFactory
++    public abstract static class LwRunWeakrefCallbacks extends PythonUnaryBuiltinNode {
++        @Specialization
++        static boolean doIt(VirtualFrame frame, boolean run,
++                        @Bind PythonContext context,
++                        @Cached("createFor($node)") BoundaryCallData boundaryCallData) {
++            if (!run) {
++                return !context.lwWeakrefs.isEmpty();
++            }
++            Object saved = BoundaryCallContext.enter(frame, boundaryCallData);
++            try {
++                WeakRefModuleBuiltins.runPendingCallbacks(context);
++            } finally {
++                BoundaryCallContext.exit(frame, boundaryCallData, saved);
++            }
++            return true;
          }
      }
  
@@ -268,6 +297,88 @@ index a09bafc..33a399a 100644
          }
  
          @TruffleBoundary
+diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/WeakRefModuleBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/WeakRefModuleBuiltins.java
+index c43a90a..a72baa4 100644
+--- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/WeakRefModuleBuiltins.java
++++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/WeakRefModuleBuiltins.java
+@@ -69,12 +69,14 @@ import com.oracle.graal.python.builtins.objects.type.TypeFlags;
+ import com.oracle.graal.python.builtins.objects.type.TypeNodes;
+ import com.oracle.graal.python.nodes.HiddenAttr;
+ import com.oracle.graal.python.nodes.WriteUnraisableNode;
++import com.oracle.graal.python.nodes.call.CallNode;
+ import com.oracle.graal.python.nodes.function.PythonBuiltinBaseNode;
+ import com.oracle.graal.python.nodes.function.PythonBuiltinNode;
+ import com.oracle.graal.python.runtime.AsyncHandler;
+ import com.oracle.graal.python.runtime.PythonContext;
+ import com.oracle.graal.python.runtime.PythonOptions;
+ import com.oracle.graal.python.runtime.exception.PException;
++import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
+ import com.oracle.truffle.api.dsl.Bind;
+ import com.oracle.truffle.api.dsl.Cached;
+ import com.oracle.truffle.api.dsl.Fallback;
+@@ -153,6 +155,12 @@ public final class WeakRefModuleBuiltins extends PythonBuiltins {
+ 
+         @Override
+         public Object callable() {
++            // Leek Wars : action prete avant que le compteur soit branche, executee apres : en fin de tour aussi
++            PythonContext ctx = PythonContext.get(null);
++            if (ctx.lwOps != null) {
++                ctx.lwWeakrefs.add(references[index]);
++                return null;
++            }
+             return references[index].getCallback();
+         }
+ 
+@@ -172,7 +180,29 @@ public final class WeakRefModuleBuiltins extends PythonBuiltins {
+             /*
+              * see 'weakrefobject.c:handle_callback'
+              */
+-            WriteUnraisableNode.getUncached().execute(e.getEscapedException(), null, callable());
++            WriteUnraisableNode.getUncached().execute(e.getEscapedException(), null, references[index].getCallback());
++        }
++    }
++
++    /**
++     * Leek Wars : lance les rappels mis de cote (cf PythonContext.lwWeakrefs), sur le fil du contexte, une
++     * erreur Python (dont le budget des operations natives, cf PythonContext.lwCharge) passant par
++     * sys.unraisablehook comme pour un rappel ordinaire. Une autre (limite d'operations de l'instrument, exception
++     * de l'hote) arrete la boucle : les rappels restants attendent le prochain appel.
++     */
++    @TruffleBoundary
++    public static void runPendingCallbacks(PythonContext ctx) {
++        PReferenceType.WeakRefStorage ref;
++        while ((ref = ctx.lwWeakrefs.poll()) != null) {
++            Object callback = ref.getCallback();
++            if (callback == null || callback == PNone.NONE) {
++                continue;
++            }
++            try {
++                CallNode.executeUncached(callback, ref.getRef());
++            } catch (PException e) {
++                WriteUnraisableNode.getUncached().execute(e.getEscapedException(), null, callback);
++            }
+         }
+     }
+ 
+@@ -218,10 +248,15 @@ public final class WeakRefModuleBuiltins extends PythonBuiltins {
+                 }
+                 reference = weakRefQueue.poll();
+             } while (reference != null);
+-            if (!refs.isEmpty()) {
+-                return new WeakrefCallbackAction(refs.toArray(new PReferenceType.WeakRefStorage[0]));
++            if (refs.isEmpty()) {
++                return null;
++            }
++            // Leek Wars : sous le compteur d'operations, mis de cote pour la fin du tour (cf PythonContext.lwWeakrefs)
++            if (ctx.lwOps != null) {
++                ctx.lwWeakrefs.addAll(refs);
++                return null;
+             }
+-            return null;
++            return new WeakrefCallbackAction(refs.toArray(new PReferenceType.WeakRefStorage[0]));
+         });
+     }
+ 
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/multiprocessing/PGraalPySemLock.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/multiprocessing/PGraalPySemLock.java
 index f17cebb..39234e8 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/multiprocessing/PGraalPySemLock.java
@@ -1563,7 +1674,7 @@ index 1e1b092..1c3bec4 100644
              return new Buffer(PythonUtils.EMPTY_BYTE_ARRAY, 0);
          } else {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/PythonContext.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/PythonContext.java
-index 783e569..70df1c5 100644
+index 783e569..5335fa5 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/PythonContext.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/PythonContext.java
 @@ -100,6 +100,7 @@ import java.util.logging.Level;
@@ -1582,18 +1693,31 @@ index 783e569..70df1c5 100644
  import com.oracle.graal.python.runtime.exception.PythonExitException;
  import com.oracle.graal.python.runtime.exception.PythonThreadKillException;
  import com.oracle.graal.python.runtime.locale.PythonLocale;
-@@ -745,6 +747,66 @@ public final class PythonContext extends Python3Core {
+@@ -745,6 +747,86 @@ public final class PythonContext extends Python3Core {
      private static final String J_NO_CAPI = "could not determine Graal.Python's C API library path. You need to pass --python.CAPI if you want to use the C extension modules.";
  
      private PythonModule mainModule;
 +    /**
-+     * Leek Wars : {compte, limite} du compteur d'operations du contexte, celui de l'instrument
++     * Leek Wars : {compte, point de controle} du compteur d'operations du contexte, celui de l'instrument
 +     * lw-statement-counter (statements et expressions), recu du generateur par
 +     * {@code __graalpython__.lw_set_operations}. On y ajoute les elements que les boucles Java des builtins
 +     * parcourent ou trient (iterateurs natifs, sum, ensembles, dict), que l'instrument ne voit pas. null
-+     * hors Leek Wars : rien n'est compte. Un contexte n'a qu'un fil.
++     * hors Leek Wars : rien n'est compte. Un contexte n'a qu'un fil. Le compte depasse le point de controle :
++     * reverifier par lwOpsCheck avant de lever (cf lwCharge), la limite peut etre plus loin.
 +     */
 +    public long[] lwOps;
++    /**
++     * Leek Wars : revérification du compteur quand le compte dépasse lwOps[1], qui n'est qu'un point de
++     * contrôle si l'hôte tient ses opérations dans une cellule (cf StatementCounter.CounterObject.checkLimit) ;
++     * null : lwOps[1] est la limite.
++     */
++    public java.util.function.BooleanSupplier lwOpsCheck;
++    /**
++     * Leek Wars : rappels de weakref dus pendant un tour compte (lwOps branche), mis de cote par le fil des
++     * actions asynchrones. Lances par le GC a un moment qui ne depend pas de l'IA, ils rendaient le compte d'un
++     * tour non reproductible : l'hote les lance en fin de tour ({@code __graalpython__.lw_run_weakref_callbacks}).
++     */
++    public final java.util.concurrent.ConcurrentLinkedQueue<com.oracle.graal.python.builtins.objects.referencetype.PReferenceType.WeakRefStorage> lwWeakrefs = new java.util.concurrent.ConcurrentLinkedQueue<>();
 +    /** Operations natives ajoutees par ce contexte, cf PBytecodeDSLRootNode.ForIterate. */
 +    public long lwNativeOps;
 +    /** Message de l'instrument au-dela de sa limite, reconnu par le generateur (PolyglotEntityAI). */
@@ -1609,7 +1733,7 @@ index 783e569..70df1c5 100644
 +        }
 +        lwNativeOps += n;
 +        long[] ops = lwOps;
-+        if (ops != null && (ops[0] += n) > ops[1]) {
++        if (ops != null && (ops[0] += n) > ops[1] && lwLimitReached()) {
 +            throw lwOpsExhausted();
 +        }
 +    }
@@ -1641,6 +1765,13 @@ index 783e569..70df1c5 100644
 +        }
 +    }
 +
++    /** Leek Wars : point de contrôle dépassé, limite atteinte ? Hors compilation (interface du JDK). */
++    @TruffleBoundary
++    private boolean lwLimitReached() {
++        java.util.function.BooleanSupplier check = lwOpsCheck;
++        return check == null || check.getAsBoolean();
++    }
++
 +    @TruffleBoundary
 +    private static PException lwOpsExhausted() {
 +        return PRaiseNode.raiseStatic(null, PythonErrorType.RuntimeError, LW_OPS_EXHAUSTED);
@@ -1649,7 +1780,7 @@ index 783e569..70df1c5 100644
      private final List<ShutdownHook> shutdownHooks = new ArrayList<>();
      private final List<AtExitHook> atExitHooks = new ArrayList<>();
      private final List<Object> auditHooks = new ArrayList<>();
-@@ -1118,6 +1180,9 @@ public final class PythonContext extends Python3Core {
+@@ -1118,6 +1200,9 @@ public final class PythonContext extends Python3Core {
                  noFDHandler.run();
                  throw CompilerDirectives.shouldNotReachHere();
              }

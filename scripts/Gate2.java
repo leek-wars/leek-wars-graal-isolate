@@ -103,9 +103,10 @@ public class Gate2 {
     }
 
     /**
-     * [9] cellule native de l'hote (execute("attach", adresse, pid)) : l'hote y ecrit ses operations pendant
-     * un appel du guest, comme apres une fonction de combat, sans traverser la frontiere. Relue (et la limite
-     * avec) a la lecture du total par le lecteur, et pour exceeded.
+     * [9] cellule native de l'hote (execute("cell", adresse, pid)) : l'hote y ecrit ses operations pendant
+     * un appel du guest, comme apres une fonction de combat, sans traverser la frontiere. Relue pour le total
+     * du lecteur, pour exceeded, et tous les CHECK_INTERVAL operations comptees au plus : la limite tombe
+     * sans que le guest relise rien, avec ce retard au plus.
      * Branchement refuse une 2e fois, apres le premier tour, ou depuis un autre processus.
      */
     static boolean hostCell(Engine engine) {
@@ -116,28 +117,94 @@ public class Gate2 {
             MemorySegment cell = arena.allocate(ValueLayout.JAVA_LONG);
             Value counter = ctx.getPolyglotBindings().getMember(StatementCounter.BINDING_NAME);
             Value reader = ctx.getPolyglotBindings().getMember(StatementCounter.READER_BINDING_NAME);
-            ok &= check("js, autre processus refuse", accepted(() -> counter.execute("attach", cell.address(), pid + 1)), false);
-            ok &= check("js, cellule branchee", accepted(() -> counter.execute("attach", cell.address(), pid)), true);
-            ok &= check("js, 2e branchement refuse", accepted(() -> counter.execute("attach", cell.address() + 64, pid)), false);
+            ok &= check("js, autre processus refuse", accepted(() -> counter.execute("cell", cell.address(), pid + 1)), false);
+            ok &= check("js, cellule branchee", accepted(() -> counter.execute("cell", cell.address(), pid)), true);
+            ok &= check("js, 2e branchement refuse", accepted(() -> counter.execute("cell", cell.address() + 64, pid)), false);
             Value lateCounter = late.getPolyglotBindings().getMember(StatementCounter.BINDING_NAME);
             lateCounter.execute("turn", 5000, 1.0, 0);
-            ok &= check("js, branchement apres le 1er tour refuse", accepted(() -> lateCounter.execute("attach", cell.address(), pid)), false);
+            ok &= check("js, branchement apres le 1er tour refuse", accepted(() -> lateCounter.execute("cell", cell.address(), pid)), false);
             counter.execute("turn", 5000, 1.0, 0);
             cell.set(ValueLayout.JAVA_LONG, StatementCounter.HOST_OFFSET, 100L);
             ctx.eval("js", "x = 1");
             ok &= check("js, total du lecteur = cellule + compte", reader.execute().asLong() == 100 + counter.execute().asLong(), true);
+            // La lecture du total a relu la cellule et pose le point de controle a partir de ce compte
+            long armed = counter.execute().asLong();
             // 4990 operations de l'hote sur 5000 : la limite tombe a quelques operations comptees
             ctx.getBindings("js").putMember("hostCall", (ProxyExecutable) args -> {
                 cell.set(ValueLayout.JAVA_LONG, StatementCounter.HOST_OFFSET, 4990L);
                 return 0;
             });
-            // Le prelude lit le total apres chaque appel de l'hote : la limite suit
-            ctx.getBindings("js").putMember("readTotal", reader);
-            ok &= check("js, limite apres lecture du total", stopsOnLimit(ctx, "js", "hostCall(); readTotal(); for (;;) {}"), true);
+            // Limite a 10 operations comptees : atteinte au prochain point de controle, CHECK_INTERVAL au plus
+            ok &= check("js, limite a un point de controle", stopsOnLimit(ctx, "js", "hostCall(); for (;;) {}"), true);
+            long count = counter.execute().asLong();
+            ok &= check("js, en retard de CHECK_INTERVAL au plus (" + count + ")", count > 10 && count <= armed + StatementCounter.CHECK_INTERVAL + 1, true);
             ok &= check("js, depassement vu par exceeded", counter.execute("exceeded").asBoolean(), true);
             ok &= check("js, host refuse une fois branchee", accepted(() -> counter.execute("host", 0)), false);
         }
         return ok;
+    }
+
+    /**
+     * [9] en Python : les operations natives de GraalPy depassent un point de controle sans lever tant que la
+     * limite est loin (elles revérifient par le compteur), et levent une fois la limite atteinte.
+     */
+    static boolean hostCellPython(Engine engine) {
+        boolean ok = true;
+        long pid = ProcessHandle.current().pid();
+        try (Arena arena = Arena.ofConfined(); Context ctx = Context.newBuilder("python").engine(engine).build()) {
+            MemorySegment cell = arena.allocate(ValueLayout.JAVA_LONG);
+            Value counter = ctx.getPolyglotBindings().getMember(StatementCounter.BINDING_NAME);
+            ok &= check("python, cellule branchee", accepted(() -> counter.execute("cell", cell.address(), pid)), true);
+            ctx.eval("python", "__import__('__graalpython__').lw_set_operations").execute(counter);
+            counter.execute("turn", 1_000_000_000L, 1.0, 0);
+            ctx.eval("python", "l = list(range(5000))");
+            long before = counter.execute().asLong();
+            ok &= check("python, natif au-dela d'un point de controle sans erreur", accepted(() -> ctx.eval("python", "sum(map(abs, l * 5))")), true);
+            ok &= check("python, natif compte", counter.execute().asLong() - before >= 25000, true);
+            cell.set(ValueLayout.JAVA_LONG, StatementCounter.HOST_OFFSET, 1_000_000_000L - counter.execute().asLong() - 100);
+            ok &= check("python, natif a la limite", stopsOnLimit(ctx, "python", "sum(map(abs, l * 5))"), true);
+        }
+        return ok;
+    }
+
+    /**
+     * [12] sous le compteur (lw_set_operations), aucun rappel de weakref pendant le tour : lance au passage du GC, a
+     * un moment qui ne depend pas de l'IA, il rendait le compte d'un tour non reproductible. Mis de cote, il part a
+     * l'appel de lw_run_weakref_callbacks (fin de tour de l'hote).
+     */
+    static boolean weakrefCallbacksDeferred(Engine engine) {
+        // Les weakref restent vivantes (sinon pas de rappel) ; temoin sans compteur : le rappel part
+        String code = "import weakref, gc\nclass A: pass\nran = [0]\ndef cb(r):\n    ran[0] += 1\nrefs = []\n"
+            + "for k in range(20):\n    a = A()\n    refs.append(weakref.ref(a, cb))\n    del a\n    gc.collect()\n"
+            + "    for i in range(100000): pass\n    if ran[0]: break\n";
+        long[] ran = new long[2];
+        long late = 0;
+        for (int k = 0; k < 2; k++) {
+            try (Context ctx = Context.newBuilder("python").engine(engine).build()) {
+                Value counter = ctx.getPolyglotBindings().getMember(StatementCounter.BINDING_NAME);
+                Value graalpython = ctx.eval("python", "__import__('__graalpython__')");
+                Value callbacks = graalpython.getMember("lw_run_weakref_callbacks");
+                if (k == 0) {
+                    graalpython.getMember("lw_set_operations").execute(counter);
+                }
+                counter.execute("turn", Long.MAX_VALUE, 1.0, 0);
+                ctx.eval("python", code);
+                ran[k] = ctx.eval("python", "ran[0]").asLong();
+                if (k == 0) {
+                    // Fin de tour : l'hote les lance ; le fil asynchrone a pu ne pas encore vider la file du GC
+                    for (int i = 0; i < 50 && late == 0; i++) {
+                        ctx.eval("python", "gc.collect()");
+                        try { Thread.sleep(20); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                        if (callbacks.execute(false).asBoolean()) {
+                            callbacks.execute(true);
+                        }
+                        late = ctx.eval("python", "ran[0]").asLong();
+                    }
+                }
+            }
+        }
+        return check("python, rappel de weakref differe sous le compteur (tour " + ran[0] + ", fin de tour " + late + ", temoin " + ran[1] + ")",
+            ran[0] == 0 && late > 0 && ran[1] > 0, true);
     }
 
     /**
@@ -425,6 +492,8 @@ public class Gate2 {
             if (!returnsFast(engine, "python", "(lambda e: (e.set(), e.wait(5))[1])(__import__('threading').Event())", "true")) failures++;
             // [7] operations natives (PythonContext.lwCharge) dans le compteur de l'instrument, et sa limite
             if (!nativeOperations(engine)) failures++;
+            if (!hostCellPython(engine)) failures++;
+            if (!weakrefCallbacksDeferred(engine)) failures++;
             if (!returnsFast(engine, "python", "hasattr(__import__('__graalpython__'), 'time_millis')", "false")) failures++;
         }
 
