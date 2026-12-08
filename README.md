@@ -213,3 +213,14 @@ l'image avant de le créer) :
    `libs/fetch-isolate.sh`, qui remettrait le jar épinglé), bump la version des AUTRES deps
    GraalVM de `build.gradle` à l'unisson, suite de tests polyglot du generator, puis publier
    (cf. « Publier une version »).
+
+## Licence
+
+Les scripts, sources et la documentation de ce dépôt sont sous licence [MIT](LICENSE),
+© 2012-2026 Dawyde & Pilow. Les patches de `patches/` modifient des fichiers de
+[oracle/graal](https://github.com/oracle/graal), [oracle/graaljs](https://github.com/oracle/graaljs)
+et [oracle/graalpython](https://github.com/oracle/graalpython) et restent sous la licence de ces
+fichiers. Le binaire publié en release (`libpolyglotisolate.so` dans son jar) est construit à
+partir de ces projets et garde leurs licences : UPL-1.0 pour GraalJS, GraalPy et Truffle,
+GPL-2.0 avec Classpath Exception pour le runtime Substrate VM compilé dans l'image, PSF-2.0 pour
+la bibliothèque standard de Python, et celles de leurs dépendances (ICU, bzip2, XZ, zlib).
