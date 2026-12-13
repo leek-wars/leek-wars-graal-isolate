@@ -81,7 +81,12 @@ exécuter des binaires depuis l'arbre de build :
   coût au compteur confié par le générateur (`__graalpython__.lw_set_operations`). L'instrument
   ne voit plus le code Python : une sonde par expression gonflait le code compilé d'un facteur 8
   et gardait les IA Python dans l'interpréteur. Une reprise de générateur compte une opération
-  par nœud ouvert autour du `yield`, comme les sondes le faisaient.
+  par nœud ouvert autour du `yield`, comme les sondes le faisaient. Le coût d'un bloc ne dépend
+  que de l'arbre (pas de la mise en forme du source) : chaque copie d'un bloc (corps d'un
+  `finally` émis à chaque sortie, sérialisation des modules gelés) reprend le coût de la
+  première, et un écart fait échouer la compilation. Comme ce coût est une constante du code,
+  aucun code sérialisé autre que les modules gelés n'est chargé pendant un tour compté
+  (`marshal.loads`, `.pyc`, `types.CodeType`) : ses octets fixeraient le coût de ses blocs.
   Il rétroporte aussi le correctif amont `ad0345f` (oracle/graalpython#1083 : fuite des nœuds
   racine sous engine partagé, jusqu'au `MemoryError` de tout l'isolate). À retirer dès qu'une
   release le contient.
