@@ -142,9 +142,27 @@ public class Gate2 {
             // Limite a 10 operations comptees : atteinte au prochain point de controle, CHECK_INTERVAL au plus
             ok &= check("js, limite a un point de controle", stopsOnLimit(ctx, "js", "hostCall(); for (;;) {}"), true);
             long count = counter.execute().asLong();
-            ok &= check("js, en retard de CHECK_INTERVAL au plus (" + count + ")", count > 10 && count <= armed + StatementCounter.CHECK_INTERVAL + 1, true);
+            // Une sonde compte d'un coup les expressions de son bloc : le depassement peut aller jusqu'a ce poids
+            ok &= check("js, en retard de CHECK_INTERVAL au plus (" + count + ")", count > 10 && count <= armed + StatementCounter.CHECK_INTERVAL + 16, true);
             ok &= check("js, depassement vu par exceeded", counter.execute("exceeded").asBoolean(), true);
             ok &= check("js, host refuse une fois branchee", accepted(() -> counter.execute("host", 0)), false);
+        }
+        return ok;
+    }
+
+    /**
+     * [7] les sondes ne sont que sur les tetes de bloc (statements, fonctions, blocs de flot de controle), et un
+     * bloc sans expression propre n'en a pas : chaque forme de boucle doit quand meme repasser par une sonde
+     * qui compte, sinon elle tournerait sans limite.
+     */
+    static boolean jsLoopsStop(Engine engine) {
+        boolean ok = true;
+        try (Context ctx = Context.newBuilder("js").engine(engine).build()) {
+            Value counter = ctx.getPolyglotBindings().getMember(StatementCounter.BINDING_NAME);
+            for (String code : new String[] { "for (;;) {}", "for (;;);", "while (true) {}", "while (1);", "do {} while (true)", "a: for (;;) { continue a; }",
+                    "for (const x of (function* () { for (;;) yield 1; })()) {}", "for (;;) { if (false) {} }", "try { for (;;) {} } catch (e) { for (;;) {} }" }) {
+                ok &= check("js, limite : " + code, limitReached(ctx, counter, "js", code, 0), true);
+            }
         }
         return ok;
     }
@@ -394,6 +412,7 @@ public class Gate2 {
             if (!deterministic) failures++;
 
             if (!countsPerContext(engine, "js", LOOP)) failures++;
+            if (!jsLoopsStop(engine)) failures++;
 
             try (Context ctx = Context.newBuilder("js").engine(engine).build()) {
                 Value counter = ctx.getPolyglotBindings().getMember(StatementCounter.BINDING_NAME);

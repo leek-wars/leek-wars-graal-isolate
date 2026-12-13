@@ -10,10 +10,12 @@ import java.util.function.Supplier;
 import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.api.frame.VirtualFrame;
 import com.oracle.truffle.api.instrumentation.ContextsListener;
-import com.oracle.truffle.api.instrumentation.EventContext;
-import com.oracle.truffle.api.instrumentation.ExecutionEventListener;
+import com.oracle.truffle.api.instrumentation.ExecutionEventNode;
+import com.oracle.truffle.api.instrumentation.InstrumentableNode;
+import com.oracle.truffle.api.instrumentation.InstrumentableNode.WrapperNode;
 import com.oracle.truffle.api.instrumentation.SourceSectionFilter;
 import com.oracle.truffle.api.instrumentation.StandardTags;
+import com.oracle.truffle.api.instrumentation.Tag;
 import com.oracle.truffle.api.instrumentation.TruffleInstrument;
 import com.oracle.truffle.api.interop.InteropLibrary;
 import com.oracle.truffle.api.interop.TruffleObject;
@@ -24,6 +26,7 @@ import com.oracle.truffle.api.nodes.LanguageInfo;
 import com.oracle.truffle.api.ContextLocal;
 import com.oracle.truffle.api.exception.AbstractTruffleException;
 import com.oracle.truffle.api.nodes.Node;
+import com.oracle.truffle.api.nodes.NodeUtil;
 import com.oracle.truffle.api.Option;
 import com.oracle.truffle.api.TruffleContext;
 
@@ -337,28 +340,56 @@ public final class StatementCounter extends TruffleInstrument {
 		return uri != null && PRELUDE_URI_SCHEME.equals(uri.getScheme());
 	}
 
-	@Override
-	protected void onCreate(Env env) {
-		ExecutionEventListener listener = new ExecutionEventListener() {
-			@Override public void onEnter(EventContext context, VirtualFrame frame) {
-				CounterObject counter = counters.get();
-				long[] cell = counter.cell;
-				if (++cell[0] > cell[1] && counter.checkLimit()) {
-					throw limitReached(context.getInstrumentedNode());
+	/**
+	 * Operations d'une tete de bloc : elle-meme si elle est un statement ou une expression, et les
+	 * expressions de son sous-arbre jusqu'aux tetes imbriquees, qui ont leur propre sonde.
+	 */
+	@TruffleBoundary
+	static long weight(Node head, Class<? extends Tag> block) {
+		long self = head instanceof InstrumentableNode in && (in.hasTag(StandardTags.StatementTag.class) || in.hasTag(StandardTags.ExpressionTag.class)) ? 1 : 0;
+		return self + expressionsUnder(head, block);
+	}
+
+	private static long expressionsUnder(Node parent, Class<? extends Tag> block) {
+		long[] total = { 0 };
+		NodeUtil.forEachChild(parent, child -> {
+			Node node = child instanceof WrapperNode wrapper ? wrapper.getDelegateNode() : child;
+			if (node instanceof InstrumentableNode in && in.isInstrumentable()) {
+				if (isHead(in, block)) {
+					return true;
+				}
+				if (in.hasTag(StandardTags.ExpressionTag.class)) {
+					total[0]++;
 				}
 			}
-			@Override public void onReturnValue(EventContext context, VirtualFrame frame, Object result) {}
-			@Override public void onReturnExceptional(EventContext context, VirtualFrame frame, Throwable exception) {}
-		};
+			total[0] += expressionsUnder(node, block);
+			return true;
+		});
+		return total[0];
+	}
+
+	private static boolean isHead(InstrumentableNode node, Class<? extends Tag> block) {
+		return node.hasTag(StandardTags.StatementTag.class) || node.hasTag(StandardTags.RootBodyTag.class) || node.hasTag(StandardTags.RootTag.class)
+				|| (block != null && node.hasTag(block));
+	}
+
+	@Override
+	protected void onCreate(Env env) {
 		// Granularite EXPRESSION pour TOUS les langages : chaque statement et chaque sous-expression
 		// executee compte, proche du modele LeekScript "1 op par operateur" -> facteur de calibration
 		// cote generator proche de 1. GraalJS tague nativement. Un noeud tague Statement ET Expression
-		// n'a qu'un seul probe -> compte UNE fois.
+		// compte UNE fois.
+		// Mais pas une sonde par expression : elles multipliaient par 8 le code compile (et par 10 le
+		// temps de compilation), le JIT ne rattrapait jamais les IA. Une sonde par TETE de bloc :
+		// statement, corps et prologue de fonction (parametres), bloc de flot de controle (branches
+		// d'un if ou d'un ternaire, corps de boucle, case, operande droit de && || ??, cf
+		// patches/graaljs.patch), qui compte d'un coup ses expressions, jusqu'aux tetes imbriquees
+		// (cf weight). Ecart avec une sonde par expression : une exception au milieu d'un statement
+		// le compte en entier, une reprise de generateur recompte ses blocs englobants en entier.
 		// Le code Python n'est PAS instrumente : GraalPy compte lui-meme, avec la meme granularite
 		// (statements, expressions, iterations de comprehension), dans le compteur que le generateur
 		// lui confie (__graalpython__.lw_set_operations), une operation LwCount par bloc de code
-		// (patches/graalpython.patch, RootNodeCompiler.lwRegionBegin). Une sonde par expression
-		// rendait le code compile 8 fois plus gros et gardait les IA Python dans l'interpreteur.
+		// (patches/graalpython.patch, RootNodeCompiler.lwRegionBegin).
 		// Les sources nommees "lw:..." (preludes du generator : API objet, gardes de determinisme,
 		// enveloppes de facturation, override de System.operations) ne sont PAS comptees : leur
 		// travail est O(1) par appel ou deja facture par l'hote (fonctions de combat au cout
@@ -369,11 +400,33 @@ public final class StatementCounter extends TruffleInstrument {
 		// //# sourceURL=lw:x en JS, compile(src, 'lw:x', 'exec') en Python) et son code n'etait plus
 		// compte. L'hote donne en plus a ses preludes une URI lwprelude:, que le joueur ne fixe pas.
 		// (Une source interne ne convient pas : GraalPy l'execute hors de __main__.)
+		LanguageInfo js = env.getLanguages().get("js");
+		Class<? extends Tag> block = js == null ? null : Tag.findProvidedTag(js, "ControlFlowBlockTag");
+		List<Class<?>> heads = new java.util.ArrayList<>(List.of(StandardTags.StatementTag.class, StandardTags.RootBodyTag.class, StandardTags.RootTag.class));
+		if (block != null) {
+			heads.add(block);
+		}
 		SourceSectionFilter filter = SourceSectionFilter.newBuilder()
 				.sourceIs(source -> !isPrelude(source) && !"python".equals(source.getLanguage()))
-				.tagIs(StandardTags.StatementTag.class, StandardTags.ExpressionTag.class)
+				.tagIs(heads.toArray(new Class<?>[0]))
 				.build();
-		env.getInstrumenter().attachExecutionEventListener(filter, listener);
+		env.getInstrumenter().attachExecutionEventFactory(filter, context -> {
+			Node head = context.getInstrumentedNode();
+			long weight = weight(head, block);
+			if (weight == 0) {
+				return null; // bloc sans expression propre (ses statements ont leur sonde)
+			}
+			return new ExecutionEventNode() {
+				@Override
+				protected void onEnter(VirtualFrame frame) {
+					CounterObject counter = counters.get();
+					long[] cell = counter.cell;
+					if ((cell[0] += weight) > cell[1] && counter.checkLimit()) {
+						throw limitReached(head);
+					}
+				}
+			};
+		});
 		// Publie la facade du compteur du contexte dans ses polyglot bindings (il faut etre
 		// entre dans le contexte pour y acceder). Tente aux deux hooks (creation + init
 		// langage) : le premier qui passe gagne, les erreurs sont loggees (jamais bloquant).

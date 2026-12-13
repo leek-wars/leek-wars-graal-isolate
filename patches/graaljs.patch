@@ -464,6 +464,54 @@ index 82de2779..cb4046fe 100644
                  if (!checkHasProperty || hasProperty(target, index)) {
                      Object value = getElement(target, index, isForeign, isForeignArray);
                      Object callbackResult = callback(index, value, target, callback, callbackThisArg, currentResult);
+diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/binary/JSLogicalNode.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/binary/JSLogicalNode.java
+index 26858406..2e088951 100644
+--- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/binary/JSLogicalNode.java
++++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/binary/JSLogicalNode.java
+@@ -41,16 +41,21 @@
+ package com.oracle.truffle.js.nodes.binary;
+ 
+ import java.util.Objects;
++import java.util.Set;
+ 
+ import com.oracle.truffle.api.dsl.Executed;
+ import com.oracle.truffle.api.frame.VirtualFrame;
++import com.oracle.truffle.api.instrumentation.InstrumentableNode;
+ import com.oracle.truffle.api.instrumentation.Tag;
+ import com.oracle.truffle.api.nodes.NodeInfo;
++import com.oracle.truffle.js.nodes.JSNodeUtil;
+ import com.oracle.truffle.js.nodes.JavaScriptNode;
+ import com.oracle.truffle.js.nodes.control.ResumableNode;
+ import com.oracle.truffle.js.nodes.control.YieldException;
+ import com.oracle.truffle.js.nodes.instrumentation.JSTags;
+ import com.oracle.truffle.js.nodes.instrumentation.JSTags.BinaryOperationTag;
++import com.oracle.truffle.js.nodes.instrumentation.JSTags.ControlFlowBlockTag;
++import com.oracle.truffle.js.nodes.instrumentation.JSTaggedExecutionNode;
+ 
+ public abstract class JSLogicalNode extends JavaScriptNode implements ResumableNode.WithIntState {
+ 
+@@ -123,6 +128,21 @@ public abstract class JSLogicalNode extends JavaScriptNode implements ResumableN
+         }
+     }
+ 
++    /**
++     * Leek Wars: the right operand, that the short-circuit may skip, is a control flow block (as the
++     * branches of IfNode): the operation counter probes it instead of charging it with the left one.
++     */
++    @Override
++    public InstrumentableNode materializeInstrumentableNodes(Set<Class<? extends Tag>> materializedTags) {
++        if (!materializedTags.contains(ControlFlowBlockTag.class) || JSNodeUtil.isTaggedNode(rightNode)) {
++            return this;
++        }
++        JSLogicalNode copy = (JSLogicalNode) copyUninitialized(materializedTags);
++        copy.rightNode = JSTaggedExecutionNode.createForInput(copy.rightNode, ControlFlowBlockTag.class, materializedTags);
++        transferSourceSectionAndTags(this, copy);
++        return copy;
++    }
++
+     @Override
+     public Object getNodeObject() {
+         NodeInfo annotation = getClass().getAnnotation(NodeInfo.class);
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/cast/JSToObjectArrayNode.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/cast/JSToObjectArrayNode.java
 index ec7db674..2491cbf1 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/cast/JSToObjectArrayNode.java

@@ -71,6 +71,10 @@ exécuter des binaires depuis l'arbre de build :
   l'ajoute aux `additional_image_path_artifacts` de l'image isolate +
   `--initialize-at-build-time=com.leekwars.generator.polyglot` ; gaté `LW_ISOLATE_PYTHON=1`,
   ajoute `graalpython:PYTHON_POM` + `additional_language_ids=['python']` (image combinée).
+  `JSLogicalNode` (`&&`, `||`, `??`) matérialise son opérande droit en bloc de flot de contrôle
+  (`ControlFlowBlockTag`), comme `IfNode` ses branches : l'instrument, qui ne sonde que les têtes
+  de bloc (statements, corps et prologue de fonction, blocs de flot de contrôle) et leur fait
+  compter d'un coup leurs expressions, ne compte ainsi pas un opérande que le court-circuit saute.
 - `patches/graalpython.patch` — comptage des opérations Python par EXPRESSION, fait par GraalPy
   lui-même : une opération par statement, par nœud d'expression exécuté (opérateurs, appels,
   attributs, indices, noms, constantes, littéraux, lambdas, compréhensions) et par itération de
