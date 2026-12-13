@@ -50,8 +50,8 @@ public class Gate2 {
             Value cb = b.getPolyglotBindings().getMember(StatementCounter.BINDING_NAME);
             if (lang.equals("python")) {
                 // GraalPy compte lui-meme ses blocs, dans le compteur qu'on lui confie
-                a.eval("python", "__import__('__graalpython__').lw_set_operations").execute(ca);
-                b.eval("python", "__import__('__graalpython__').lw_set_operations").execute(cb);
+                connectPython(a, ca);
+                connectPython(b, cb);
             }
             // Echauffement : le 1er eval d'un contexte Python compte en plus son initialisation paresseuse.
             a.eval(Source.create(lang, code));
@@ -80,9 +80,8 @@ public class Gate2 {
         boolean ok = true;
         try (Context ctx = Context.newBuilder("python").engine(engine).build()) {
             Value counter = ctx.getPolyglotBindings().getMember(StatementCounter.BINDING_NAME);
-            Value set = ctx.eval("python", "__import__('__graalpython__').lw_set_operations");
             ctx.eval("python", "l = list(range(1000)); d = dict.fromkeys(l); e = []; e2 = []");
-            ok &= check("compteur accepte", set.execute(counter).asBoolean(), true);
+            ok &= check("compteur accepte", connectPython(ctx, counter), true);
             ok &= check("natif de sum(map(abs, l))", nativePart(ctx, counter, "sum(map(abs, l))", "sum(map(abs, e))"), 2000L);
             ok &= check("natif de l.sort()", nativePart(ctx, counter, "l.sort()", "e.sort()"), 1000L);
             ok &= check("natif d'un for sur un dict", nativePart(ctx, counter, "[x for x in d]", "[x for x in l]"), 0L);
@@ -178,7 +177,7 @@ public class Gate2 {
             MemorySegment cell = arena.allocate(ValueLayout.JAVA_LONG);
             Value counter = ctx.getPolyglotBindings().getMember(StatementCounter.BINDING_NAME);
             ok &= check("python, cellule branchee", accepted(() -> counter.execute("cell", cell.address(), pid)), true);
-            ctx.eval("python", "__import__('__graalpython__').lw_set_operations").execute(counter);
+            connectPython(ctx, counter);
             counter.execute("turn", 1_000_000_000L, 1.0, 0);
             ctx.eval("python", "l = list(range(5000))");
             long before = counter.execute().asLong();
@@ -270,6 +269,11 @@ public class Gate2 {
         } catch (PolyglotException e) {
             return String.valueOf(e.getMessage()).contains(StatementCounter.LIMIT_MESSAGE);
         }
+    }
+
+    /** Confie le compteur a GraalPy, qui compte lui-meme le code Python : sans lui, rien n'est compte. */
+    static boolean connectPython(Context ctx, Value counter) {
+        return ctx.eval("python", "__import__('__graalpython__').lw_set_operations").execute(counter).asBoolean();
     }
 
     /** Vrai si code s'arrete sur l'erreur de l'instrument, budget de 5000 operations dont host deja faites par l'hote. */

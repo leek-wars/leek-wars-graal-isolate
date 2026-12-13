@@ -1496,10 +1496,10 @@ index ea8d304..f8e4f58 100644
      }
  }
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/compiler/bytecode_dsl/RootNodeCompiler.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/compiler/bytecode_dsl/RootNodeCompiler.java
-index 00eafcd..be53901 100644
+index 00eafcd..96d1106 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/compiler/bytecode_dsl/RootNodeCompiler.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/compiler/bytecode_dsl/RootNodeCompiler.java
-@@ -70,10 +70,12 @@ import java.io.DataOutputStream;
+@@ -70,11 +70,13 @@ import java.io.DataOutputStream;
  import java.io.IOException;
  import java.io.PrintWriter;
  import java.io.StringWriter;
@@ -1508,10 +1508,11 @@ index 00eafcd..be53901 100644
  import java.util.Arrays;
  import java.util.EnumSet;
  import java.util.HashMap;
-+import java.util.IdentityHashMap;
  import java.util.HashSet;
++import java.util.IdentityHashMap;
  import java.util.List;
  import java.util.Map;
+ import java.util.Set;
 @@ -414,7 +416,22 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
      private BytecodeDSLCompilerResult compileRootNode(String name, ArgumentInfo argumentInfo, SSTNode node, BytecodeParser<Builder> parser) {
          qualName = getNewScopeQualName(name, scopeType);
@@ -1536,20 +1537,42 @@ index 00eafcd..be53901 100644
          List<PBytecodeDSLRootNode> nodeList = nodes.getNodes();
          assert nodeList.size() == 1;
          PBytecodeDSLRootNode rootNode = nodeList.get(0);
-@@ -676,9 +693,12 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -676,9 +693,34 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
                  }
              }
          }
 +        lwOpenTags = 0;
-+        lwRegionBegin(b, node);
++        lwRootRegion = lwRootHasExpressions(node);
++        if (lwRootRegion) {
++            lwRegionBegin(b, node);
++        }
      }
  
++    /**
++     * Leek Wars: a module, class or function body is made of statements, each a block of its own: no
++     * block for the root (an LwCount of 0 at every call). A lambda, an eval, type parameters have
++     * expressions outside of any statement.
++     */
++    private boolean lwRootHasExpressions(SSTNode node) {
++        if (node instanceof ModTy.Module || node instanceof ModTy.Interactive) {
++            return false;
++        }
++        // The same node also roots its type parameters (scope TypeParams), which are expressions
++        boolean body = scopeType != TypeParams;
++        return !(body && (node instanceof StmtTy.FunctionDef || node instanceof StmtTy.AsyncFunctionDef || node instanceof StmtTy.ClassDef ||
++                        node instanceof ExprTy.ListComp || node instanceof ExprTy.SetComp || node instanceof ExprTy.DictComp || node instanceof ExprTy.GeneratorExp));
++    }
++
++    private boolean lwRootRegion;
++
      void endRootNode(Builder b) {
-+        lwRegionEnd();
++        if (lwRootRegion) {
++            lwRegionEnd();
++        }
          b.endRoot();
          endRootSourceSection(b);
          b.endSource();
-@@ -788,18 +808,54 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -788,18 +830,55 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
       * corresponding {@link #endSourceSection} call to ensure the Tag is closed.
       */
      boolean beginSourceSection(SSTNode node, Builder b) {
@@ -1560,18 +1583,19 @@ index 00eafcd..be53901 100644
 +    }
 +
 +    /**
-+     * Leek Wars: a statement is a block of the operation counter (see lwRegionBegin). One operation
-+     * per statement, per expression node (operators, calls, attribute or subscript access, names,
-+     * constants, literals, comprehensions...), as GraalJS counts them, and per except clause or
-+     * match case. Whatever the layout of the source: the cost of a block must not depend on the
++     * Leek Wars: a statement, an except clause, a match case is a block of the operation counter
++     * (see lwRegionBegin). One operation per such node and per expression node (operators, calls,
++     * attribute or subscript access, names, constants, literals, comprehensions...), as GraalJS
++     * counts them. Whatever the layout of the source: the cost of a block must not depend on the
 +     * order in which the code is emitted (see lwRegionBegin).
 +     */
 +    private void lwBeginNode(SSTNode node, Builder b) {
-+        boolean region = node instanceof StmtTy;
++        // An except clause or a match case only runs if the ones before did not match
++        boolean region = node instanceof StmtTy || node instanceof ExceptHandlerTy || node instanceof MatchCaseTy;
 +        if (region) {
 +            lwRegionBegin(b, node);
 +        }
-+        boolean counted = region || node instanceof ExprTy || node instanceof ExceptHandlerTy || node instanceof MatchCaseTy;
++        boolean counted = region || node instanceof ExprTy;
 +        if (counted) {
 +            lwTick();
 +            lwOpenTags++;
@@ -1605,7 +1629,7 @@ index 00eafcd..be53901 100644
          if (oldSourceRange == null || oldSourceRange.startLine != sourceRange.startLine) {
              b.beginTag(StatementTag.class);
              b.beginBlock();
-@@ -808,6 +864,89 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -808,6 +887,92 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
          return false;
      }
  
@@ -1616,21 +1640,21 @@ index 00eafcd..be53901 100644
 +    private static final int LW_REGION = 2;
 +
 +    /*
-+     * Leek Wars: operation counting by block. Each node that opens a Tag(Statement) or a
-+     * Tag(Expression) is one operation, as the lw-statement-counter instrument counted them, but
-+     * Python code is no longer instrumented (a probe per expression made compiled code 8 times
-+     * bigger and kept player code in the interpreter). Instead, the cost of a block, every tagged
-+     * node that runs exactly once each time the block is entered, is charged at its entry by a
-+     * single LwCount operation: a statement, a function body, a loop condition or target, an
-+     * operand that a short-circuit may skip, a branch, an except clause. The cost is only known at
-+     * the end of the block: LwCount gets an int[1] that lwRegionEnd fills.
++     * Leek Wars: operation counting by block. Each counted node (see lwBeginNode) is one operation,
++     * as the lw-statement-counter instrument counted statements and expressions, but Python code is
++     * no longer instrumented (a probe per expression made compiled code 8 times bigger and kept
++     * player code in the interpreter). Instead, the cost of a block, every counted node that runs
++     * exactly once each time the block is entered, is charged at its entry by a single LwCount
++     * operation: a statement, a lambda or eval body, a loop condition or target, an operand that a
++     * short-circuit may skip, a branch, an except clause, a match case. The cost is only known at
++     * the end of the block: LwCount gets an int[1] that lwTick fills.
 +     */
 +    private final ArrayDeque<int[]> lwRegions = new ArrayDeque<>();
 +    private int lwCounting = -1;
 +    private IdentityHashMap<Object, int[]> lwCosts;
 +    /**
-+     * Tags open at this point of the root. The instrument counted them again each time a generator
-+     * resumed inside them: a yield charges as many operations at resume (LwCountResume).
++     * Counted nodes open at this point of the root. The instrument counted them again each time a
++     * generator resumed inside them: a yield charges as many operations at resume (LwCountResume).
 +     */
 +    private int lwOpenTags;
 +
@@ -1677,8 +1701,11 @@ index 00eafcd..be53901 100644
 +
 +    /** One more operation in the current block. */
 +    private void lwTick() {
-+        int[] cost = lwRegions.peek();
-+        if (cost != null) {
++        if (lwCounts()) {
++            int[] cost = lwRegions.peek();
++            if (cost == null) {
++                throw CompilerDirectives.shouldNotReachHere("counted node outside of any block of the operation counter");
++            }
 +            cost[0]++;
 +        }
 +    }
@@ -1695,7 +1722,7 @@ index 00eafcd..be53901 100644
      /**
       * Same as {@link #beginSourceSection(SSTNode, Builder)}, but does not emit tags or trace events
       * (since the root has not been started yet). Avoids setting {@link #currentLocation} so that
-@@ -858,6 +997,13 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -858,6 +1023,13 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
      }
  
      void endSourceSection(Builder b, boolean closeTag) {
@@ -1709,7 +1736,7 @@ index 00eafcd..be53901 100644
          if (closeTag) {
              b.endBlock();
              b.endTag(StatementTag.class);
-@@ -1277,11 +1423,18 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -1277,11 +1449,18 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
              b.endForIterate();
              b.endBlock();
  
@@ -1728,7 +1755,7 @@ index 00eafcd..be53901 100644
              b.endBlock();
              b.endWhile();
  
-@@ -1302,6 +1455,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -1302,6 +1481,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
                  b.beginIfThen();
                  statementCompiler.visitCondition(comp.ifs[i]);
                  b.beginBlock();
@@ -1736,7 +1763,7 @@ index 00eafcd..be53901 100644
              }
          }
  
-@@ -1313,6 +1467,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -1313,6 +1493,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
  
          if (comp.ifs != null) {
              for (int i = 0; i < len(comp.ifs); i++) {
@@ -1744,7 +1771,7 @@ index 00eafcd..be53901 100644
                  b.endBlock();
                  b.endIfThen();
              }
-@@ -1509,6 +1664,11 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -1509,6 +1690,11 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
              savedExLocal = currentSaveExceptionLocal;
          }
  
@@ -1756,7 +1783,7 @@ index 00eafcd..be53901 100644
          statementCompiler.b.beginResumeYield();
          statementCompiler.b.beginResumeInstrumentedYield();
          statementCompiler.b.beginPreResumeYield(generatorExceptionStateLocal, savedExLocal);
-@@ -1522,6 +1682,9 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -1522,6 +1708,9 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
          statementCompiler.b.endPreResumeYield();
          statementCompiler.b.endResumeInstrumentedYield();
          statementCompiler.b.endResumeYield();
@@ -1766,32 +1793,38 @@ index 00eafcd..be53901 100644
      }
  
      private void beginSetAttribute(String name, Builder b) {
-@@ -2031,11 +2194,20 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
-             int i = 0;
-             for (; i < valueCount - 1; i++) {
-                 value = node.values[i];
+@@ -2026,16 +2215,21 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+         }
+ 
+         public void acceptBoolOpArgs(ExprTy.BoolOp node) {
+-            int valueCount = node.values.length;
+-            ExprTy value = null;
+-            int i = 0;
+-            for (; i < valueCount - 1; i++) {
+-                value = node.values[i];
 -                beginTraceLineChecked(b);
 -                value.accept(this);
 -                endTraceLineChecked(node, b);
-+                ExprTy operand = value;
++            int last = node.values.length - 1;
++            for (int i = 0; i < last; i++) {
++                ExprTy value = node.values[i];
 +                Runnable emit = () -> {
 +                    beginTraceLineChecked(b);
-+                    operand.accept(this);
++                    value.accept(this);
 +                    endTraceLineChecked(node, b);
 +                };
-+                if (i > 0) {
-+                    lwRegion(b, operand, emit); // Leek Wars: an operand that the short-circuit may skip
-+                } else {
++                if (i == 0) {
 +                    emit.run();
++                } else {
++                    lwRegion(b, value, emit); // Leek Wars: an operand that the short-circuit may skip
 +                }
              }
 -            node.values[i].accept(this);
-+            ExprTy last = node.values[i];
-+            lwRegion(b, last, () -> last.accept(this));
++            lwRegion(b, node.values[last], () -> node.values[last].accept(this));
          }
  
          @Override
-@@ -2429,6 +2601,30 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -2429,6 +2623,30 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
              }
          }
  
@@ -1822,10 +1855,11 @@ index 00eafcd..be53901 100644
          @Override
          public Void visit(ExprTy.Compare node) {
              boolean newStatement = beginSourceSection(node, b);
-@@ -2443,27 +2639,13 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -2442,28 +2660,11 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+                 tmp = beginTemporaryLocal();
              }
  
-             for (int i = 0; i < node.comparators.length; i++) {
+-            for (int i = 0; i < node.comparators.length; i++) {
 -                beginTraceLineChecked(b);
 -                beginComparison(node.ops[i]);
 -
@@ -1833,18 +1867,13 @@ index 00eafcd..be53901 100644
 -                    node.left.accept(this);
 -                } else if (i < node.comparators.length - 1) {
 -                    b.emitLoadLocal(tmp);
-+                if (i > 0) {
-+                    int index = i;
-+                    BytecodeLocal chained = tmp;
-+                    lwRegion(b, node.comparators[i], () -> emitComparison(node, index, chained)); // Leek Wars: the short-circuit may skip it
-                 } else {
+-                } else {
 -                    loadAndEndTemporaryLocal(tmp);
 -                }
 -
 -                if (i != node.comparators.length - 1) {
 -                    b.beginTeeLocal(tmp);
-+                    emitComparison(node, i, tmp);
-                 }
+-                }
 -                node.comparators[i].accept(this);
 -                if (i != node.comparators.length - 1) {
 -                    b.endTeeLocal();
@@ -1852,10 +1881,15 @@ index 00eafcd..be53901 100644
 -
 -                endComparison(node.ops[i]);
 -                endTraceLineChecked(node, b);
++            emitComparison(node, 0, tmp);
++            for (int i = 1; i < node.comparators.length; i++) {
++                int index = i;
++                BytecodeLocal chained = tmp;
++                lwRegion(b, node.comparators[i], () -> emitComparison(node, index, chained)); // Leek Wars: the short-circuit may skip it
              }
  
              if (multipleComparisons) {
-@@ -2640,8 +2822,8 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -2640,8 +2841,8 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
  
              b.beginConditional();
              visitCondition(node.test);
@@ -1866,7 +1900,7 @@ index 00eafcd..be53901 100644
              b.endConditional();
  
              endTraceLineChecked(node, b);
-@@ -3345,7 +3527,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -3345,7 +3546,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
                  if (node.msg == null) {
                      b.emitLoadConstant(PNone.NO_VALUE);
                  } else {
@@ -1875,35 +1909,48 @@ index 00eafcd..be53901 100644
                  }
                  b.endAssertFailed();
  
-@@ -3761,6 +3943,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -3761,7 +3962,8 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
                      if (!isComprehension) {
                          continueLabel = b.createLabel();
                      }
-+                    lwRegionBegin(b, target); // Leek Wars: the target, stored at each iteration
-                     target.accept(new StoreVisitor(() -> {
+-                    target.accept(new StoreVisitor(() -> {
++                    // Leek Wars: the target, stored at each iteration
++                    lwRegion(b, target, () -> target.accept(new StoreVisitor(() -> {
                          b.beginBlock();
                              b.beginTryCatch();
-@@ -3782,6 +3965,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+                                 // try:
+@@ -3781,7 +3983,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+                             b.endTryCatch();
                              b.emitLoadLocal(result);
                          b.endBlock();
-                     }));
-+                    lwRegionEnd();
+-                    }));
++                    })));
                      // TODO: GR-71890, we should clear result, or create a temporary local for each iteration
                      body.accept(this, arg);
                      if (!isComprehension) {
-@@ -4220,9 +4404,11 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -4154,7 +4356,8 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+ 
+         @Override
+         public Void visit(StmtTy.Delete node) {
+-            new DeleteVisitor().visitSequence(node.targets);
++            // Leek Wars: no source section for del, but a block of the counter for its targets
++            lwRegion(b, node, () -> new DeleteVisitor().visitSequence(node.targets));
+             return null;
+         }
+ 
+@@ -4220,9 +4423,8 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
              // body
              b.beginBlock();
              continueLabel = b.createLabel();
-+            lwRegionBegin(b, node.target); // Leek Wars: the target, stored at each iteration
-             node.target.accept(new StoreVisitor(() -> {
-                 b.emitLoadLocal(value);
-             }));
-+            lwRegionEnd();
+-            node.target.accept(new StoreVisitor(() -> {
+-                b.emitLoadLocal(value);
+-            }));
++            // Leek Wars: the target, stored at each iteration
++            lwRegion(b, node.target, () -> node.target.accept(new StoreVisitor(() -> b.emitLoadLocal(value))));
  
              visitSequence(node.body);
              b.emitLabel(continueLabel);
-@@ -4254,7 +4440,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -4254,7 +4456,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
              // that, e.g., breakpoints inside the body fire only once the body actually executes and
              // not is declared. There is no simple way to get the exact line width here, so we just
              // approximate it with name width.
@@ -1912,16 +1959,7 @@ index 00eafcd..be53901 100644
              // Note: source range of `node` excludes the source range of the decorators
              beginStoreLocal(name, b);
              if (decoratorList != null && decoratorList.length > 0) {
-@@ -4807,7 +4993,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
-                 pc.clearTemporaryLocals();
-                 b.endBlock();
- 
--                visitMatchCaseRecursively(cases, index + 1, pc);
-+                lwRegion(b, cases[index + 1], () -> visitMatchCaseRecursively(cases, index + 1, pc)); // Leek Wars: only if this case did not match
-                 b.endIfThenElse();
-             } else {
-                 /**
-@@ -4879,7 +5065,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -4879,7 +5081,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
                  b.endBlock();
              }
              if (guard != null) {
@@ -1930,7 +1968,7 @@ index 00eafcd..be53901 100644
              }
              b.endPrimitiveBoolAnd();
          }
-@@ -5112,7 +5298,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -5112,7 +5314,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
                  // match class that's in the subject
                  b.beginMatchClass(attrsValue);
                      b.emitLoadLocal(pc.subject);
@@ -1939,7 +1977,7 @@ index 00eafcd..be53901 100644
                      b.emitLoadConstant(patLen);
                      b.emitLoadConstant(tsAttrs);
                  b.endMatchClass();
-@@ -5202,7 +5388,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -5202,7 +5404,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
              for (int i = 0; i < keyLen; i++) {
                  ExprTy key = keys[i];
                  if (key instanceof ExprTy.Attribute) {
@@ -1948,7 +1986,7 @@ index 00eafcd..be53901 100644
                  } else {
                      ConstantValue constantValue = null;
                      if (key instanceof ExprTy.UnaryOp || key instanceof ExprTy.BinOp) {
-@@ -5711,7 +5897,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -5711,7 +5913,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
              if (node.value instanceof ExprTy.UnaryOp || node.value instanceof ExprTy.BinOp) {
                  createConstant(foldConstantOp(node.value));
              } else if (node.value instanceof ExprTy.Constant || node.value instanceof ExprTy.Attribute) {
@@ -1957,45 +1995,12 @@ index 00eafcd..be53901 100644
              } else {
                  ctx.errorCallback.onError(ErrorType.Syntax, currentLocation, "patterns may only match literals and attribute lookups");
              }
-@@ -6054,6 +6240,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
-                             b.beginBlock(); // try
-                                 SourceRange bareExceptRange = null;
-                                 for (ExceptHandlerTy h : node.handlers) {
-+                                    lwRegionBegin(b, h); // Leek Wars: only reached if no clause before matched
-                                     boolean newStatement = beginSourceSection(h, b);
-                                     emitTraceLineChecked(h, b);
-                                     if (bareExceptRange != null) {
-@@ -6113,6 +6300,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
-                                     }
- 
-                                     endSourceSection(b, newStatement);
-+                                    lwRegionEnd();
-                                 }
-                             b.endBlock(); // try
- 
-@@ -6273,6 +6461,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
-                             b.endStoreLocal();
- 
-                             for (ExceptHandlerTy h : node.handlers) {
-+                                lwRegionBegin(b, h); // Leek Wars: one block per clause
-                                 boolean newStatement = beginSourceSection(h, b);
-                                 emitTraceLineChecked(h, b);
-                                 BytecodeLocal handlerType = beginTemporaryLocal();
-@@ -6411,6 +6600,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
- 
-                                 endTemporaryLocal(handlerType);
-                                 endSourceSection(b, newStatement);
-+                                lwRegionEnd();
-                             } // end handler loop
- 
-                             b.beginBlock(); // bundle up unmatched exceptions into exceptionAcc and throw them
-@@ -6630,7 +6820,9 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -6630,7 +6832,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
  
              b.beginBlock();
              b.emitTraceLineAtLoopHeader(currentLocation.startLine);
-+            lwRegionBegin(b, node.test); // Leek Wars: the condition, evaluated at each iteration
-             visitCondition(node.test);
-+            lwRegionEnd();
+-            visitCondition(node.test);
++            lwRegion(b, node.test, () -> visitCondition(node.test)); // Leek Wars: evaluated at each iteration
              b.endBlock();
  
              b.beginBlock();
@@ -2043,7 +2048,7 @@ index 363f4d9..464ad0c 100644
              BigInteger bi;
              if (sign == '-') {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/nodes/bytecode_dsl/PBytecodeDSLRootNode.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/nodes/bytecode_dsl/PBytecodeDSLRootNode.java
-index f9fc7cb..61cbdd7 100644
+index f9fc7cb..8de7f72 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/nodes/bytecode_dsl/PBytecodeDSLRootNode.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/nodes/bytecode_dsl/PBytecodeDSLRootNode.java
 @@ -58,7 +58,9 @@ import static com.oracle.graal.python.util.PythonUtils.tsLiteral;
@@ -2098,7 +2103,7 @@ index f9fc7cb..61cbdd7 100644
  
 +    /**
 +     * Leek Wars : operations d'un bloc, comptees a son entree. Le cout est dans un int[1] que le compilateur
-+     * remplit a la fin du bloc (RootNodeCompiler.lwRegionEnd), apres avoir emis l'operation.
++     * remplit en parcourant le bloc (RootNodeCompiler.lwTick), apres avoir emis l'operation.
 +     */
 +    @Operation(storeBytecodeIndex = false)
 +    @ConstantOperand(type = int[].class)
@@ -2111,7 +2116,7 @@ index f9fc7cb..61cbdd7 100644
 +    }
 +
 +    /**
-+     * Leek Wars : operations comptees a la reprise d'un generateur, une par balise ouverte autour du yield,
++     * Leek Wars : operations comptees a la reprise d'un generateur, une par noeud compte ouvert autour du yield,
 +     * comme l'instrument les comptait (cf RootNodeCompiler.lwOpenTags). Rend la valeur de la reprise.
 +     */
 +    @Operation(storeBytecodeIndex = false)
@@ -2216,7 +2221,7 @@ index 1e1b092..1c3bec4 100644
              return new Buffer(PythonUtils.EMPTY_BYTE_ARRAY, 0);
          } else {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/PythonContext.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/PythonContext.java
-index 783e569..bcd2ed4 100644
+index 783e569..b379e62 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/PythonContext.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/PythonContext.java
 @@ -100,6 +100,7 @@ import java.util.logging.Level;
@@ -2235,7 +2240,7 @@ index 783e569..bcd2ed4 100644
  import com.oracle.graal.python.runtime.exception.PythonExitException;
  import com.oracle.graal.python.runtime.exception.PythonThreadKillException;
  import com.oracle.graal.python.runtime.locale.PythonLocale;
-@@ -745,6 +747,99 @@ public final class PythonContext extends Python3Core {
+@@ -745,6 +747,101 @@ public final class PythonContext extends Python3Core {
      private static final String J_NO_CAPI = "could not determine Graal.Python's C API library path. You need to pass --python.CAPI if you want to use the C extension modules.";
  
      private PythonModule mainModule;
@@ -2274,6 +2279,11 @@ index 783e569..bcd2ed4 100644
 +            return; // un montant negatif rendrait des operations (seul lwRefund en rend)
 +        }
 +        lwNativeOps += n;
++        lwAdd(n);
++    }
++
++    /** Leek Wars : n operations de plus au compteur ; au-dela de sa limite, l'erreur (meme attrapee, a chaque ajout). */
++    private void lwAdd(long n) {
 +        long[] ops = lwOps;
 +        if (ops != null && (ops[0] += n) > ops[1] && lwLimitReached()) {
 +            throw lwOpsExhausted();
@@ -2305,10 +2315,7 @@ index 783e569..bcd2ed4 100644
 +     * de la limite leve l'erreur, meme si l'IA l'a attrapee. N'est pas une operation native (lwNativeOps).
 +     */
 +    public void lwCount(int n) {
-+        long[] ops = lwOps;
-+        if (ops != null && (ops[0] += n) > ops[1] && lwLimitReached()) {
-+            throw lwOpsExhausted();
-+        }
++        lwAdd(n);
 +    }
 +
 +    /** Leek Wars : rend une operation native deja comptee par l'instrument (cf ForIterate). */
@@ -2335,7 +2342,7 @@ index 783e569..bcd2ed4 100644
      private final List<ShutdownHook> shutdownHooks = new ArrayList<>();
      private final List<AtExitHook> atExitHooks = new ArrayList<>();
      private final List<Object> auditHooks = new ArrayList<>();
-@@ -1118,6 +1213,9 @@ public final class PythonContext extends Python3Core {
+@@ -1118,6 +1215,9 @@ public final class PythonContext extends Python3Core {
                  noFDHandler.run();
                  throw CompilerDirectives.shouldNotReachHere();
              }

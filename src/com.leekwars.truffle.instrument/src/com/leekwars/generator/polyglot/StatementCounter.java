@@ -27,6 +27,7 @@ import com.oracle.truffle.api.ContextLocal;
 import com.oracle.truffle.api.exception.AbstractTruffleException;
 import com.oracle.truffle.api.nodes.Node;
 import com.oracle.truffle.api.nodes.NodeUtil;
+import com.oracle.truffle.api.nodes.NodeVisitor;
 import com.oracle.truffle.api.Option;
 import com.oracle.truffle.api.TruffleContext;
 
@@ -342,35 +343,43 @@ public final class StatementCounter extends TruffleInstrument {
 
 	/**
 	 * Operations d'une tete de bloc : elle-meme si elle est un statement ou une expression, et les
-	 * expressions de son sous-arbre jusqu'aux tetes imbriquees, qui ont leur propre sonde.
+	 * expressions de son sous-arbre jusqu'aux tetes imbriquees ({@code heads}), qui ont leur propre sonde.
 	 */
-	@TruffleBoundary
-	static long weight(Node head, Class<? extends Tag> block) {
+	static long weight(Node head, Class<?>[] heads) {
 		long self = head instanceof InstrumentableNode in && (in.hasTag(StandardTags.StatementTag.class) || in.hasTag(StandardTags.ExpressionTag.class)) ? 1 : 0;
-		return self + expressionsUnder(head, block);
+		return self + new WeightVisitor(heads).under(head);
 	}
 
-	private static long expressionsUnder(Node parent, Class<? extends Tag> block) {
-		long[] total = { 0 };
-		NodeUtil.forEachChild(parent, child -> {
+	private static final class WeightVisitor implements NodeVisitor {
+		private final Class<?>[] heads;
+		private long count;
+
+		WeightVisitor(Class<?>[] heads) {
+			this.heads = heads;
+		}
+
+		long under(Node parent) {
+			NodeUtil.forEachChild(parent, this);
+			return count;
+		}
+
+		@Override
+		@SuppressWarnings("unchecked")
+		public boolean visit(Node child) {
 			Node node = child instanceof WrapperNode wrapper ? wrapper.getDelegateNode() : child;
 			if (node instanceof InstrumentableNode in && in.isInstrumentable()) {
-				if (isHead(in, block)) {
-					return true;
+				for (Class<?> head : heads) {
+					if (in.hasTag((Class<? extends Tag>) head)) {
+						return true; // sa propre sonde
+					}
 				}
 				if (in.hasTag(StandardTags.ExpressionTag.class)) {
-					total[0]++;
+					count++;
 				}
 			}
-			total[0] += expressionsUnder(node, block);
+			NodeUtil.forEachChild(node, this);
 			return true;
-		});
-		return total[0];
-	}
-
-	private static boolean isHead(InstrumentableNode node, Class<? extends Tag> block) {
-		return node.hasTag(StandardTags.StatementTag.class) || node.hasTag(StandardTags.RootBodyTag.class) || node.hasTag(StandardTags.RootTag.class)
-				|| (block != null && node.hasTag(block));
+		}
 	}
 
 	@Override
@@ -402,17 +411,15 @@ public final class StatementCounter extends TruffleInstrument {
 		// (Une source interne ne convient pas : GraalPy l'execute hors de __main__.)
 		LanguageInfo js = env.getLanguages().get("js");
 		Class<? extends Tag> block = js == null ? null : Tag.findProvidedTag(js, "ControlFlowBlockTag");
-		List<Class<?>> heads = new java.util.ArrayList<>(List.of(StandardTags.StatementTag.class, StandardTags.RootBodyTag.class, StandardTags.RootTag.class));
-		if (block != null) {
-			heads.add(block);
-		}
+		Class<?>[] heads = block == null ? new Class<?>[] { StandardTags.StatementTag.class, StandardTags.RootBodyTag.class, StandardTags.RootTag.class }
+				: new Class<?>[] { StandardTags.StatementTag.class, StandardTags.RootBodyTag.class, StandardTags.RootTag.class, block };
 		SourceSectionFilter filter = SourceSectionFilter.newBuilder()
 				.sourceIs(source -> !isPrelude(source) && !"python".equals(source.getLanguage()))
-				.tagIs(heads.toArray(new Class<?>[0]))
+				.tagIs(heads)
 				.build();
 		env.getInstrumenter().attachExecutionEventFactory(filter, context -> {
 			Node head = context.getInstrumentedNode();
-			long weight = weight(head, block);
+			long weight = weight(head, heads);
 			if (weight == 0) {
 				return null; // bloc sans expression propre (ses statements ont leur sonde)
 			}
