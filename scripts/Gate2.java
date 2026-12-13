@@ -48,6 +48,11 @@ public class Gate2 {
              Context b = Context.newBuilder(lang).engine(engine).build()) {
             Value ca = a.getPolyglotBindings().getMember(StatementCounter.BINDING_NAME);
             Value cb = b.getPolyglotBindings().getMember(StatementCounter.BINDING_NAME);
+            if (lang.equals("python")) {
+                // GraalPy compte lui-meme ses blocs, dans le compteur qu'on lui confie
+                a.eval("python", "__import__('__graalpython__').lw_set_operations").execute(ca);
+                b.eval("python", "__import__('__graalpython__').lw_set_operations").execute(cb);
+            }
             // Echauffement : le 1er eval d'un contexte Python compte en plus son initialisation paresseuse.
             a.eval(Source.create(lang, code));
             b.eval(Source.create(lang, code));
@@ -76,15 +81,15 @@ public class Gate2 {
         try (Context ctx = Context.newBuilder("python").engine(engine).build()) {
             Value counter = ctx.getPolyglotBindings().getMember(StatementCounter.BINDING_NAME);
             Value set = ctx.eval("python", "__import__('__graalpython__').lw_set_operations");
-            ctx.eval("python", "l = list(range(1000)); d = dict.fromkeys(l)");
+            ctx.eval("python", "l = list(range(1000)); d = dict.fromkeys(l); e = []; e2 = []");
             ok &= check("compteur accepte", set.execute(counter).asBoolean(), true);
-            ok &= check("natif de sum(map(abs, l))", nativePart(ctx, counter, set, "sum(map(abs, l))"), 2000L);
-            ok &= check("natif de l.sort()", nativePart(ctx, counter, set, "l.sort()"), 1000L);
-            ok &= check("natif d'un for sur un dict", nativePart(ctx, counter, set, "[x for x in d]"), 0L);
-            ctx.eval("python", "l2 = list(range(1000)); s = 'a' * 1000");
-            ok &= check("natif de 999 in l", nativePart(ctx, counter, set, "999 in l"), 1000L);
-            ok &= check("natif de l == l2", nativePart(ctx, counter, set, "l == l2"), 1000L);
-            ok &= check("natif de s.find('b')", nativePart(ctx, counter, set, "s.find('b')"), 101L);
+            ok &= check("natif de sum(map(abs, l))", nativePart(ctx, counter, "sum(map(abs, l))", "sum(map(abs, e))"), 2000L);
+            ok &= check("natif de l.sort()", nativePart(ctx, counter, "l.sort()", "e.sort()"), 1000L);
+            ok &= check("natif d'un for sur un dict", nativePart(ctx, counter, "[x for x in d]", "[x for x in l]"), 0L);
+            ctx.eval("python", "l2 = list(range(1000)); s = 'a' * 1000; t = ''");
+            ok &= check("natif de 999 in l", nativePart(ctx, counter, "999 in l", "999 in e"), 1000L);
+            ok &= check("natif de l == l2", nativePart(ctx, counter, "l == l2", "e == e2"), 1000L);
+            ok &= check("natif de s.find('b')", nativePart(ctx, counter, "s.find('b')", "t.find('b')"), 101L);
             for (String code : new String[] { "sum(map(abs, l * 100))", "while True: pass", "try:\n    while True: pass\nexcept BaseException:\n    while True: pass" }) {
                 ok &= check("limite : " + code.replace("\n", " "), limitReached(ctx, counter, "python", code, 0), true);
             }
@@ -255,14 +260,12 @@ public class Gate2 {
         return stopsOnLimit(ctx, lang, code);
     }
 
-    /** Operations natives de code : compte avec le compteur confie a GraalPy, moins sans. */
-    static long nativePart(Context ctx, Value counter, Value set, String code) {
-        set.execute(counter);
-        long with = countPython(ctx, counter, code);
-        set.execute((Object) null);
-        long without = countPython(ctx, counter, code);
-        set.execute(counter);
-        return with - without;
+    /**
+     * Operations natives de code : ses operations moins celles de baseline, le meme code sur des donnees vides
+     * (memes blocs, que GraalPy compte aussi dans le compteur qu'on lui confie).
+     */
+    static long nativePart(Context ctx, Value counter, String code, String baseline) {
+        return countPython(ctx, counter, code) - countPython(ctx, counter, baseline);
     }
 
     /** Operations comptees pendant code Python (compteur remis a zero, sans limite). */

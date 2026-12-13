@@ -352,12 +352,13 @@ public final class StatementCounter extends TruffleInstrument {
 		};
 		// Granularite EXPRESSION pour TOUS les langages : chaque statement et chaque sous-expression
 		// executee compte, proche du modele LeekScript "1 op par operateur" -> facteur de calibration
-		// cote generator proche de 1. GraalJS tague nativement ; GraalPy ne taguait que les
-		// statements (une ligne = un evenement, les compréhensions gratuites) : notre build applique
-		// patches/graalpython.patch (repo leek-wars-graal-isolate) qui ouvre un Tag(Expression) sur
-		// les operateurs, appels, acces d'attribut/indice, litteraux et chaque iteration de
-		// comprehension, et un Tag(Statement) par statement meme sur la ligne du parent.
-		// Un noeud tague Statement ET Expression n'a qu'un seul probe -> compte UNE fois.
+		// cote generator proche de 1. GraalJS tague nativement. Un noeud tague Statement ET Expression
+		// n'a qu'un seul probe -> compte UNE fois.
+		// Le code Python n'est PAS instrumente : GraalPy compte lui-meme, avec la meme granularite
+		// (statements, expressions, iterations de comprehension), dans le compteur que le generateur
+		// lui confie (__graalpython__.lw_set_operations), une operation LwCount par bloc de code
+		// (patches/graalpython.patch, RootNodeCompiler.lwRegionBegin). Une sonde par expression
+		// rendait le code compile 8 fois plus gros et gardait les IA Python dans l'interpreteur.
 		// Les sources nommees "lw:..." (preludes du generator : API objet, gardes de determinisme,
 		// enveloppes de facturation, override de System.operations) ne sont PAS comptees : leur
 		// travail est O(1) par appel ou deja facture par l'hote (fonctions de combat au cout
@@ -369,7 +370,7 @@ public final class StatementCounter extends TruffleInstrument {
 		// compte. L'hote donne en plus a ses preludes une URI lwprelude:, que le joueur ne fixe pas.
 		// (Une source interne ne convient pas : GraalPy l'execute hors de __main__.)
 		SourceSectionFilter filter = SourceSectionFilter.newBuilder()
-				.sourceIs(source -> !isPrelude(source))
+				.sourceIs(source -> !isPrelude(source) && !"python".equals(source.getLanguage()))
 				.tagIs(StandardTags.StatementTag.class, StandardTags.ExpressionTag.class)
 				.build();
 		env.getInstrumenter().attachExecutionEventListener(filter, listener);

@@ -71,14 +71,17 @@ exécuter des binaires depuis l'arbre de build :
   l'ajoute aux `additional_image_path_artifacts` de l'image isolate +
   `--initialize-at-build-time=com.leekwars.generator.polyglot` ; gaté `LW_ISOLATE_PYTHON=1`,
   ajoute `graalpython:PYTHON_POM` + `additional_language_ids=['python']` (image combinée).
-- `patches/graalpython.patch` — comptage des opérations Python par EXPRESSION : le compilateur
-  Bytecode DSL de GraalPy (`RootNodeCompiler`) n'émet que `Tag(Statement)`, et seulement au
-  changement de ligne (une ligne = un événement, compréhensions et boucles sur une ligne
-  gratuites). Le patch ouvre un `Tag(Expression)` sur chaque nœud d'expression exécuté
-  (opérateurs, appels, attributs, indices, noms, constantes, littéraux, lambdas, compréhensions),
-  comme GraalJS, plus un par itération de compréhension, et un `Tag(Statement)` par statement
-  même sur la ligne de son parent. L'instrument compte statements + expressions pour tous les
-  langages.
+- `patches/graalpython.patch` — comptage des opérations Python par EXPRESSION, fait par GraalPy
+  lui-même : une opération par statement, par nœud d'expression exécuté (opérateurs, appels,
+  attributs, indices, noms, constantes, littéraux, lambdas, compréhensions) et par itération de
+  compréhension, comme l'instrument compte GraalJS. Le compilateur Bytecode DSL
+  (`RootNodeCompiler`) découpe le code en blocs (un statement, un corps de fonction, une
+  condition ou une cible de boucle, un opérande qu'un court-circuit peut sauter, une branche, une
+  clause `except`) et émet en tête de chaque bloc une seule opération `LwCount`, qui ajoute son
+  coût au compteur confié par le générateur (`__graalpython__.lw_set_operations`). L'instrument
+  ne voit plus le code Python : une sonde par expression gonflait le code compilé d'un facteur 8
+  et gardait les IA Python dans l'interpréteur. Une reprise de générateur compte une opération
+  par nœud ouvert autour du `yield`, comme les sondes le faisaient.
   Il rétroporte aussi le correctif amont `ad0345f` (oracle/graalpython#1083 : fuite des nœuds
   racine sous engine partagé, jusqu'au `MemoryError` de tout l'isolate). À retirer dès qu'une
   release le contient.
