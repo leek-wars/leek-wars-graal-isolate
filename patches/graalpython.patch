@@ -2149,6 +2149,46 @@ index f9fc7cb..8de7f72 100644
                  output.setObject(bytecode, frame, value);
                  return true;
              } catch (IteratorExhausted e) {
+diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/nodes/object/GetForeignObjectClassNode.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/nodes/object/GetForeignObjectClassNode.java
+index 0d63dfa..9cb83e3 100644
+--- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/nodes/object/GetForeignObjectClassNode.java
++++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/nodes/object/GetForeignObjectClassNode.java
+@@ -142,7 +142,7 @@ public abstract class GetForeignObjectClassNode extends PNodeWithContext {
+     @Specialization(guards = {"isSingleContext()", "traits == cachedTraits"}, limit = "getCallSiteInlineCacheMaxDepth()")
+     PythonManagedClass cached(Object object,
+                     @CachedLibrary("object") InteropLibrary interop,
+-                    @Bind("getTraits(object, interop)") int traits,
++                    @Bind("traitsOf(object, interop)") int traits,
+                     @Bind PythonContext context,
+                     @Cached("traits") int cachedTraits) {
+         assert IsForeignObjectNode.executeUncached(object);
+@@ -154,7 +154,25 @@ public abstract class GetForeignObjectClassNode extends PNodeWithContext {
+                     @Bind PythonContext context,
+                     @CachedLibrary("object") InteropLibrary interop) {
+         assert IsForeignObjectNode.executeUncached(object);
+-        return classForTraits(context, getTraits(object, interop));
++        return classForTraits(context, traitsOf(object, interop));
++    }
++
++    /**
++     * Leek Wars : les traits d'une fonction etrangere deja vue sont relus dans le contexte. A travers
++     * un isolate, chaque message de getTraits est un aller-retour vers l'hote : un appel Python a une
++     * fonction hote en payait une quinzaine (~6 us). Par contexte et non par noeud : le moteur
++     * partage les noeuds entre les contextes de tous les combats.
++     */
++    protected final int traitsOf(Object object, InteropLibrary interop) {
++        PythonContext context = PythonContext.get(this);
++        int traits = context.lwForeignTraits(object);
++        if (traits < 0) {
++            traits = getTraits(object, interop);
++            if (Trait.EXECUTABLE.isSet(traits)) {
++                context.lwPutForeignTraits(object, traits);
++            }
++        }
++        return traits;
+     }
+ 
+     protected static int getTraits(Object object, InteropLibrary interop) {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/EmulatedPosixSupport.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/EmulatedPosixSupport.java
 index 1e1b092..1c3bec4 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/EmulatedPosixSupport.java
@@ -2221,7 +2261,7 @@ index 1e1b092..1c3bec4 100644
              return new Buffer(PythonUtils.EMPTY_BYTE_ARRAY, 0);
          } else {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/PythonContext.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/PythonContext.java
-index 783e569..b379e62 100644
+index 783e569..18b1cb8 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/PythonContext.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/PythonContext.java
 @@ -100,6 +100,7 @@ import java.util.logging.Level;
@@ -2240,7 +2280,7 @@ index 783e569..b379e62 100644
  import com.oracle.graal.python.runtime.exception.PythonExitException;
  import com.oracle.graal.python.runtime.exception.PythonThreadKillException;
  import com.oracle.graal.python.runtime.locale.PythonLocale;
-@@ -745,6 +747,101 @@ public final class PythonContext extends Python3Core {
+@@ -745,6 +747,122 @@ public final class PythonContext extends Python3Core {
      private static final String J_NO_CAPI = "could not determine Graal.Python's C API library path. You need to pass --python.CAPI if you want to use the C extension modules.";
  
      private PythonModule mainModule;
@@ -2267,6 +2307,27 @@ index 783e569..b379e62 100644
 +    public final java.util.concurrent.ConcurrentLinkedQueue<com.oracle.graal.python.builtins.objects.referencetype.PReferenceType.WeakRefStorage> lwWeakrefs = new java.util.concurrent.ConcurrentLinkedQueue<>();
 +    /** Operations natives ajoutees par ce contexte, cf PBytecodeDSLRootNode.ForIterate. */
 +    public long lwNativeOps;
++    /**
++     * Leek Wars : traits des fonctions etrangeres deja vues par ce contexte (les fonctions hote du
++     * prelude), par identite, cf GetForeignObjectClassNode#traitsOf. Les traits d'un objet etranger ne
++     * changent pas ; borne, un contexte ne voit qu'un nombre fini de fonctions hote.
++     */
++    private final java.util.IdentityHashMap<Object, Integer> lwForeignTraits = new java.util.IdentityHashMap<>();
++    private static final int LW_FOREIGN_TRAITS_MAX = 4096;
++
++    /** Leek Wars : traits retenus pour cet objet etranger, -1 si aucun. */
++    @TruffleBoundary
++    public synchronized int lwForeignTraits(Object object) {
++        Integer traits = lwForeignTraits.get(object);
++        return traits == null ? -1 : traits;
++    }
++
++    @TruffleBoundary
++    public synchronized void lwPutForeignTraits(Object object, int traits) {
++        if (lwForeignTraits.size() < LW_FOREIGN_TRAITS_MAX) {
++            lwForeignTraits.put(object, traits);
++        }
++    }
 +    /** Message de l'instrument au-dela de sa limite, reconnu par le generateur (PolyglotEntityAI). */
 +    private static final TruffleString LW_OPS_EXHAUSTED = tsLiteral("operation limit reached in Leek Wars");
 +
@@ -2342,7 +2403,7 @@ index 783e569..b379e62 100644
      private final List<ShutdownHook> shutdownHooks = new ArrayList<>();
      private final List<AtExitHook> atExitHooks = new ArrayList<>();
      private final List<Object> auditHooks = new ArrayList<>();
-@@ -1118,6 +1215,9 @@ public final class PythonContext extends Python3Core {
+@@ -1118,6 +1236,9 @@ public final class PythonContext extends Python3Core {
                  noFDHandler.run();
                  throw CompilerDirectives.shouldNotReachHere();
              }
