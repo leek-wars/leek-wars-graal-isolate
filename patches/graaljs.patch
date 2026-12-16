@@ -489,7 +489,7 @@ index b5a45558..1cb23400 100644
  
              return setObj;
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ObjectFunctionBuiltins.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ObjectFunctionBuiltins.java
-index 9b4dff47..2a9abf44 100644
+index 9b4dff47..c3c95f33 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ObjectFunctionBuiltins.java
 +++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ObjectFunctionBuiltins.java
 @@ -420,6 +420,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
@@ -500,34 +500,35 @@ index 9b4dff47..2a9abf44 100644
              for (int i = 0; i < size; i++) {
                  Object key = listGet.execute(ownPropertyKeys, i);
                  assert JSRuntime.isPropertyKey(key);
-@@ -513,7 +514,9 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
+@@ -513,7 +514,10 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
              if (getContext().isOptionV8CompatibilityMode()) {
                  ownPropertyKeys = JSRuntime.filterPrivateSymbols(ownPropertyKeys);
              }
 -            return JSArray.createLazyArray(getContext(), getRealm(), ownPropertyKeys, listSize.execute(ownPropertyKeys));
 +            int size = listSize.execute(ownPropertyKeys);
-+            getRealm().lwCharge(size); // Leek Wars : 1 operation par cle
-+            return JSArray.createLazyArray(getContext(), getRealm(), ownPropertyKeys, size);
++            JSRealm realm = getRealm();
++            realm.lwCharge(size); // Leek Wars : 1 operation par cle
++            return JSArray.createLazyArray(getContext(), realm, ownPropertyKeys, size);
          }
  
          @Specialization(guards = {"!isJSObject(thisObj)", "!isForeignObject(thisObj)"})
-@@ -536,6 +539,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
-                         @Cached InlinedConditionProfile hasElements) {
+@@ -537,6 +541,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
              UnmodifiableArrayList<? extends Object> keyList = enumerableOwnPropertyNamesNode.execute(thisObj);
              int len = keyList.size();
-+            getRealm().lwCharge(len); // Leek Wars
              JSRealm realm = getRealm();
++            realm.lwCharge(len); // Leek Wars
              if (hasElements.profile(this, len > 0)) {
                  assert keyList.stream().allMatch(Strings::isTString);
-@@ -846,6 +850,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
-             assert JSObject.isJSObject(obj) || JSRuntime.isForeignObject(obj);
+                 return JSArray.createConstant(getContext(), realm, keyList.toArray());
+@@ -847,6 +852,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
              UnmodifiableArrayList<? extends Object> keyList = enumerableOwnPropertyNames(obj);
              int len = keyList.size();
-+            getRealm().lwCharge(len); // Leek Wars : 1 operation par cle
              JSRealm realm = getRealm();
++            realm.lwCharge(len); // Leek Wars : 1 operation par cle
              if (hasElements.profile(len > 0)) {
                  assert keyList.stream().allMatch(Strings::isTString);
-@@ -1028,6 +1033,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
+                 return JSArray.createConstant(getContext(), realm, keyList.toArray());
+@@ -1028,6 +1034,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
                          @Cached JSClassProfile classProfile) {
              List<Object> ownPropertyKeys = JSObject.ownPropertyKeys(from, classProfile);
              int size = listSize.execute(ownPropertyKeys);
@@ -535,15 +536,15 @@ index 9b4dff47..2a9abf44 100644
              for (int i = 0; i < size; i++) {
                  Object nextKey = listGet.execute(ownPropertyKeys, i);
                  assert JSRuntime.isPropertyKey(nextKey);
-@@ -1098,6 +1104,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
-             assert JSObject.isJSObject(obj) || JSRuntime.isForeignObject(obj);
+@@ -1099,6 +1106,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
              UnmodifiableArrayList<? extends Object> list = enumerableOwnPropertyNames(obj);
              int len = list.size();
-+            getRealm().lwCharge(len); // Leek Wars : 1 operation par element
              JSRealm realm = getRealm();
++            realm.lwCharge(len); // Leek Wars : 1 operation par element
              if (hasElements.profile(len > 0)) {
                  return JSArray.createConstant(getContext(), realm, list.toArray());
-@@ -1153,6 +1160,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
+             }
+@@ -1153,6 +1161,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
  
              // AddEntriesFromIterable
              IteratorRecord iteratorRecord = getIteratorNode.execute(this, iterable);
@@ -551,7 +552,7 @@ index 9b4dff47..2a9abf44 100644
              try {
                  while (true) {
                      Object next = iteratorStepNode.execute(iteratorRecord);
-@@ -1169,11 +1177,14 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
+@@ -1169,11 +1178,14 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
  
                      Object propertyKey = toPropertyKeyNode.execute(k);
                      JSRuntime.createDataPropertyOrThrow(target, propertyKey, v);
@@ -567,20 +568,134 @@ index 9b4dff47..2a9abf44 100644
          }
  
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ReflectBuiltins.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ReflectBuiltins.java
-index bf8a6f87..d1ec9a5c 100644
+index bf8a6f87..0dc1db74 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ReflectBuiltins.java
 +++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ReflectBuiltins.java
-@@ -455,7 +455,9 @@ public class ReflectBuiltins extends JSBuiltinsContainer.SwitchEnum<ReflectBuilt
+@@ -455,7 +455,10 @@ public class ReflectBuiltins extends JSBuiltinsContainer.SwitchEnum<ReflectBuilt
              if (getContext().isOptionV8CompatibilityMode()) {
                  list = JSRuntime.filterPrivateSymbols(list);
              }
 -            return JSArray.createLazyArray(getContext(), getRealm(), list, listSize.execute(list));
 +            int size = listSize.execute(list);
-+            getRealm().lwCharge(size); // Leek Wars : 1 operation par cle
-+            return JSArray.createLazyArray(getContext(), getRealm(), list, size);
++            JSRealm realm = getRealm();
++            realm.lwCharge(size); // Leek Wars : 1 operation par cle
++            return JSArray.createLazyArray(getContext(), realm, list, size);
          }
      }
  
+diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/SetPrototypeBuiltins.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/SetPrototypeBuiltins.java
+index 44b0a47b..8385f4af 100644
+--- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/SetPrototypeBuiltins.java
++++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/SetPrototypeBuiltins.java
+@@ -324,6 +324,12 @@ public final class SetPrototypeBuiltins extends JSBuiltinsContainer.SwitchEnum<S
+             iteratorCloseNode = IteratorCloseNode.create(context);
+         }
+ 
++        /** Leek Wars : un pas sur les cles de l'autre ensemble, 1 operation. */
++        protected final Object step(IteratorRecord keysIter) {
++            getRealm().lwCharge(1);
++            return iteratorStepNode.execute(keysIter);
++        }
++
+         protected Object call(Object function, Object target, Object... userArguments) {
+             if (callFunctionNode == null) {
+                 CompilerDirectives.transferToInterpreterAndInvalidate();
+@@ -350,8 +356,9 @@ public final class SetPrototypeBuiltins extends JSBuiltinsContainer.SwitchEnum<S
+             SetRecord otherRec = getSetRecordNode.execute(other);
+             IteratorRecord keysIter = getIteratorFromMethodNode.execute(this, otherRec.set(), otherRec.keys());
+             JSHashMap resultSetData = set.getMap().copy();
++            getRealm().lwCharge(resultSetData.size()); // Leek Wars : copie, 1 operation par element
+             while (true) {
+-                Object next = iteratorStepNode.execute(keysIter);
++                Object next = step(keysIter);
+                 if (next == Boolean.FALSE) {
+                     break;
+                 }
+@@ -394,6 +401,7 @@ public final class SetPrototypeBuiltins extends JSBuiltinsContainer.SwitchEnum<S
+                 thisSetSmallerProfile.enter(this);
+                 JSHashMap.Cursor cursor = thisSetData.getEntries();
+                 while (cursor.advance()) {
++                    getRealm().lwCharge(1); // Leek Wars : 1 operation par element parcouru
+                     Object e = cursor.getKey();
+                     Object inOtherObj = call(otherRec.has(), otherRec.set(), e);
+                     boolean inOther = toBooleanNode.executeBoolean(this, inOtherObj);
+@@ -404,7 +412,7 @@ public final class SetPrototypeBuiltins extends JSBuiltinsContainer.SwitchEnum<S
+             } else {
+                 IteratorRecord keysIter = getIteratorFromMethodNode.execute(this, otherRec.set(), otherRec.keys());
+                 while (true) {
+-                    Object next = iteratorStepNode.execute(keysIter);
++                    Object next = step(keysIter);
+                     if (next == Boolean.FALSE) {
+                         break;
+                     }
+@@ -445,11 +453,13 @@ public final class SetPrototypeBuiltins extends JSBuiltinsContainer.SwitchEnum<S
+             SetRecord otherRec = getSetRecordNode.execute(other);
+             JSHashMap thisSetData = set.getMap();
+             JSHashMap resultSetData = thisSetData.copy();
++            getRealm().lwCharge(resultSetData.size()); // Leek Wars : copie, 1 operation par element
+             int thisSize = thisSetData.size();
+             if (thisSize <= otherRec.size()) {
+                 thisSetSmallerProfile.enter(this);
+                 JSHashMap.Cursor cursor = resultSetData.getEntries();
+                 while (cursor.advance()) {
++                    getRealm().lwCharge(1); // Leek Wars : 1 operation par element parcouru
+                     Object e = cursor.getKey();
+                     Object inOtherObj = call(otherRec.has(), otherRec.set(), e);
+                     boolean inOther = toBooleanNode.executeBoolean(this, inOtherObj);
+@@ -460,7 +470,7 @@ public final class SetPrototypeBuiltins extends JSBuiltinsContainer.SwitchEnum<S
+             } else {
+                 IteratorRecord keysIter = getIteratorFromMethodNode.execute(this, otherRec.set(), otherRec.keys());
+                 while (true) {
+-                    Object next = iteratorStepNode.execute(keysIter);
++                    Object next = step(keysIter);
+                     if (next == Boolean.FALSE) {
+                         break;
+                     }
+@@ -496,8 +506,9 @@ public final class SetPrototypeBuiltins extends JSBuiltinsContainer.SwitchEnum<S
+             IteratorRecord keysIter = getIteratorFromMethodNode.execute(this, otherRec.set(), otherRec.keys());
+             JSHashMap thisSetData = set.getMap();
+             JSHashMap resultSetData = thisSetData.copy();
++            getRealm().lwCharge(resultSetData.size()); // Leek Wars : copie, 1 operation par element
+             while (true) {
+-                Object next = iteratorStepNode.execute(keysIter);
++                Object next = step(keysIter);
+                 if (next == Boolean.FALSE) {
+                     break;
+                 }
+@@ -545,6 +556,7 @@ public final class SetPrototypeBuiltins extends JSBuiltinsContainer.SwitchEnum<S
+             }
+             JSHashMap.Cursor cursor = thisSetData.getEntries();
+             while (cursor.advance()) {
++                    getRealm().lwCharge(1); // Leek Wars : 1 operation par element parcouru
+                 Object e = cursor.getKey();
+                 boolean inOther = toBooleanNode.executeBoolean(this, call(otherRec.has(), otherRec.set(), e));
+                 if (!inOther) {
+@@ -582,7 +594,7 @@ public final class SetPrototypeBuiltins extends JSBuiltinsContainer.SwitchEnum<S
+             }
+             IteratorRecord keysIter = getIteratorFromMethodNode.execute(this, otherRec.set(), otherRec.keys());
+             while (true) {
+-                Object next = iteratorStepNode.execute(keysIter);
++                Object next = step(keysIter);
+                 if (next == Boolean.FALSE) {
+                     break;
+                 }
+@@ -624,6 +636,7 @@ public final class SetPrototypeBuiltins extends JSBuiltinsContainer.SwitchEnum<S
+                 thisSetSmallerProfile.enter(this);
+                 JSHashMap.Cursor cursor = thisSetData.getEntries();
+                 while (cursor.advance()) {
++                    getRealm().lwCharge(1); // Leek Wars : 1 operation par element parcouru
+                     Object e = cursor.getKey();
+                     boolean inOther = toBooleanNode.executeBoolean(this, call(otherRec.has(), otherRec.set(), e));
+                     if (inOther) {
+@@ -633,7 +646,7 @@ public final class SetPrototypeBuiltins extends JSBuiltinsContainer.SwitchEnum<S
+             } else {
+                 IteratorRecord keysIter = getIteratorFromMethodNode.execute(this, otherRec.set(), otherRec.keys());
+                 while (true) {
+-                    Object next = iteratorStepNode.execute(keysIter);
++                    Object next = step(keysIter);
+                     if (next == Boolean.FALSE) {
+                         break;
+                     }
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ArrayLiteralNode.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ArrayLiteralNode.java
 index 24d5c907..a308803f 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ArrayLiteralNode.java
@@ -610,33 +725,26 @@ index 24d5c907..a308803f 100644
              return count;
          }
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/CopyDataPropertiesNode.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/CopyDataPropertiesNode.java
-index 056e8141..260ae107 100644
+index 056e8141..318de6b6 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/CopyDataPropertiesNode.java
 +++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/CopyDataPropertiesNode.java
-@@ -59,6 +59,9 @@ import com.oracle.truffle.api.strings.TruffleString;
+@@ -59,6 +59,7 @@ import com.oracle.truffle.api.strings.TruffleString;
  import com.oracle.truffle.js.builtins.helper.ListGetNode;
  import com.oracle.truffle.js.builtins.helper.ListSizeNode;
  import com.oracle.truffle.js.nodes.JavaScriptBaseNode;
-+import com.oracle.truffle.api.dsl.Bind;
-+import com.oracle.truffle.api.nodes.Node;
 +import com.oracle.truffle.js.runtime.JSRealm;
  import com.oracle.truffle.js.nodes.binary.JSIdenticalNode;
  import com.oracle.truffle.js.nodes.cast.JSToStringNode;
  import com.oracle.truffle.js.nodes.interop.ImportValueNode;
-@@ -114,9 +117,11 @@ public abstract class CopyDataPropertiesNode extends JavaScriptBaseNode {
-                     @Cached ListGetNode listGet,
-                     @Cached JSClassProfile classProfile,
-                     @Cached @Shared TruffleString.EqualNode equalsNode,
--                    @Cached("createSameValue()") @Shared JSIdenticalNode sameValueNode) {
-+                    @Cached("createSameValue()") @Shared JSIdenticalNode sameValueNode,
-+                    @Bind Node node) {
+@@ -117,6 +118,7 @@ public abstract class CopyDataPropertiesNode extends JavaScriptBaseNode {
+                     @Cached("createSameValue()") @Shared JSIdenticalNode sameValueNode) {
          List<Object> ownPropertyKeys = JSObject.ownPropertyKeys(source, classProfile);
          int size = listSize.execute(ownPropertyKeys);
-+        JSRealm.get(node).lwCharge(size); // Leek Wars : 1 operation par propriete parcourue
++        JSRealm.get(listSize).lwCharge(size); // Leek Wars : 1 operation par propriete parcourue
          for (int i = 0; i < size; i++) {
              Object nextKey = listGet.execute(ownPropertyKeys, i);
              assert JSRuntime.isPropertyKey(nextKey);
-@@ -174,6 +179,7 @@ public abstract class CopyDataPropertiesNode extends JavaScriptBaseNode {
+@@ -174,6 +176,7 @@ public abstract class CopyDataPropertiesNode extends JavaScriptBaseNode {
          if (objInterop.isNull(from)) {
              return target;
          }
@@ -644,7 +752,7 @@ index 056e8141..260ae107 100644
          try {
              if (context.getLanguageOptions().hasForeignHashProperties() && objInterop.hasHashEntries(from)) {
                  Object entriesIterator = objInterop.getHashEntriesIterator(from);
-@@ -191,6 +197,7 @@ public abstract class CopyDataPropertiesNode extends JavaScriptBaseNode {
+@@ -191,6 +194,7 @@ public abstract class CopyDataPropertiesNode extends JavaScriptBaseNode {
                          Object propValue = importValue.executeWithTarget(value);
                          if (!isValueExcluded(withExcludedValues, excludedValues, propValue, sameValueNode)) {
                              JSRuntime.createDataPropertyOrThrow(target, stringKey, propValue);
@@ -652,7 +760,7 @@ index 056e8141..260ae107 100644
                          }
                      }
                  }
-@@ -206,6 +213,7 @@ public abstract class CopyDataPropertiesNode extends JavaScriptBaseNode {
+@@ -206,6 +210,7 @@ public abstract class CopyDataPropertiesNode extends JavaScriptBaseNode {
                          Object propValue = importValue.executeWithTarget(value);
                          if (!isValueExcluded(withExcludedValues, excludedValues, propValue, sameValueNode)) {
                              JSRuntime.createDataPropertyOrThrow(target, stringKey, propValue);
@@ -660,7 +768,7 @@ index 056e8141..260ae107 100644
                          }
                      }
                  }
-@@ -213,6 +221,7 @@ public abstract class CopyDataPropertiesNode extends JavaScriptBaseNode {
+@@ -213,6 +218,7 @@ public abstract class CopyDataPropertiesNode extends JavaScriptBaseNode {
          } catch (UnsupportedMessageException | InvalidArrayIndexException | UnknownIdentifierException e) {
              throw Errors.createTypeErrorInteropException(from, e, "CopyDataProperties", this);
          }
@@ -926,10 +1034,10 @@ index f08ab2cf..d128011c 100644
          AsyncModuleExecutionFulfilled,
          AsyncModuleExecutionRejected,
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSRealm.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSRealm.java
-index 5e7e8699..2fdbd70c 100644
+index 5e7e8699..bf6f8090 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSRealm.java
 +++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSRealm.java
-@@ -427,6 +427,51 @@ public class JSRealm {
+@@ -427,6 +427,50 @@ public class JSRealm {
      private JSFunctionObject promiseResolveFunctionObject;
      private Object unhandledPromiseRejectionHandler;
  
@@ -940,22 +1048,21 @@ index 5e7e8699..2fdbd70c 100644
 +     */
 +    private long[] lwOpsCell;
 +    /**
-+     * Leek Wars : unites du compteur par element copie. L'instrument convertit son compte dans l'unite du budget
++     * Leek Wars : unites du compteur par element copie, en 1/65536. L'instrument convertit son compte dans l'unite du budget
 +     * (facteur de calibration des instructions JS) ; une copie native doit couter 1 operation par element apres
 +     * conversion, comme les copies facturees par le prelude (Array.from, slice).
 +     */
-+    private double lwOpsScale = 1;
-+    /** Leek Wars : reste fractionnaire des facturations precedentes, pour un compte exact. */
-+    private double lwOpsCarry;
++    private long lwOpsScale = 1 << 16;
++    /** Leek Wars : reste des facturations precedentes, en 1/65536 d'unite, pour un compte exact. */
++    private long lwOpsCarry;
 +
-+    /** Leek Wars : n elements copies de plus au compteur du contexte, s'il est branche. */
++    /** Leek Wars : n elements copies de plus au compteur du contexte, s'il est branche (echelle en virgule fixe 16 bits). */
 +    public void lwCharge(long n) {
 +        long[] cell = lwOpsCell;
 +        if (cell != null && n > 0) {
-+            double units = n * lwOpsScale + lwOpsCarry;
-+            long whole = (long) units;
-+            lwOpsCarry = units - whole;
-+            cell[0] += whole;
++            long units = n * lwOpsScale + lwOpsCarry;
++            cell[0] += units >>> 16;
++            lwOpsCarry = units & 0xFFFF;
 +        }
 +    }
 +
@@ -971,7 +1078,7 @@ index 5e7e8699..2fdbd70c 100644
 +        // Echelle invalide : refusee (le generateur le signale) plutot qu'une facturation fausse en silence
 +        if (counter instanceof java.util.function.Supplier<?> supplier && supplier.get() instanceof long[] cell && cell.length >= 2
 +                        && scale instanceof Number number && number.doubleValue() > 0 && number.doubleValue() < 1000) {
-+            lwOpsScale = number.doubleValue();
++            lwOpsScale = Math.round(number.doubleValue() * (1 << 16));
 +            lwOpsCell = cell;
 +            return true;
 +        }
@@ -981,7 +1088,7 @@ index 5e7e8699..2fdbd70c 100644
      private final JSDynamicObject ordinaryHasInstanceFunction;
      // Unlike well-known symbols, the ECMA-402 [[FallbackSymbol]] is realm-specific.
      private final Symbol intlFallbackSymbol;
-@@ -2376,9 +2421,27 @@ public class JSRealm {
+@@ -2376,9 +2420,27 @@ public class JSRealm {
              JSFunctionObject registerFunction = JSFunction.create(this, setUnhandledPromiseRejectionHandlerFunction(context));
              JSObjectUtil.putDataProperty(graalObject, Strings.SET_UNHANDLED_PROMISE_REJECTION_HANDLER, registerFunction, flags);
          }
