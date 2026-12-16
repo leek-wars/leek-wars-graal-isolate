@@ -7,6 +7,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
+import com.oracle.truffle.api.CompilerDirectives;
 import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.api.frame.VirtualFrame;
 import com.oracle.truffle.api.instrumentation.ContextsListener;
@@ -141,6 +142,16 @@ public final class StatementCounter extends TruffleInstrument {
 		 */
 		@TruffleBoundary
 		boolean checkLimit() {
+			return reachedLimit();
+		}
+
+		/**
+		 * Corps de {@link #checkLimit}, sans frontiere : la sonde l'appelle en ligne. Un appel @TruffleBoundary,
+		 * meme jamais pris, est un appel opaque dans le code compile de chaque bloc : le compilateur suppose
+		 * toute la memoire modifiee et ne sort plus rien des boucles (fannkuch x3,4, spectral_norm x3,4).
+		 * Rien ici n'alloue ni n'appelle : la cellule de l'hote se lit en memoire brute.
+		 */
+		boolean reachedLimit() {
 			refreshHost();
 			if (cell[0] > limit) {
 				return true;
@@ -435,7 +446,7 @@ public final class StatementCounter extends TruffleInstrument {
 				protected void onEnter(VirtualFrame frame) {
 					CounterObject counter = counters.get();
 					long[] cell = counter.cell;
-					if ((cell[0] += weight) > cell[1] && counter.checkLimit()) {
+					if (CompilerDirectives.injectBranchProbability(CompilerDirectives.SLOWPATH_PROBABILITY, (cell[0] += weight) > cell[1]) && counter.reachedLimit()) {
 						throw limitReached(head);
 					}
 				}
