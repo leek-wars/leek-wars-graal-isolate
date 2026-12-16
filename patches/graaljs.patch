@@ -440,18 +440,175 @@ index 51a234e4..b383636e 100644
                  Object val;
                  if (k == actualIndex) {
                      val = value;
-diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ArrayLiteralNode.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ArrayLiteralNode.java
-index 24d5c907..28306c0a 100644
---- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ArrayLiteralNode.java
-+++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ArrayLiteralNode.java
-@@ -634,6 +634,7 @@ public abstract class ArrayLiteralNode extends JavaScriptNode {
-                 toList.add(nextArg, node, growProfile);
-                 count++;
+diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ConstructorBuiltins.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ConstructorBuiltins.java
+index b5a45558..1cb23400 100644
+--- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ConstructorBuiltins.java
++++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ConstructorBuiltins.java
+@@ -3009,6 +3009,7 @@ public final class ConstructorBuiltins extends JSBuiltinsContainer.SwitchEnum<Co
              }
-+            getRealm().lwCharge(count); // Leek Wars : 1 operation par element copie
-             return count;
+             IteratorRecord iter = getIteratorNode.execute(node, iterable);
+ 
++            long lwCount = 0; // Leek Wars : 1 operation par element parcouru
+             try {
+                 while (true) {
+                     Object next = iteratorStep(iter);
+@@ -3023,10 +3024,13 @@ public final class ConstructorBuiltins extends JSBuiltinsContainer.SwitchEnum<Co
+                     Object k = readElementNode.executeWithTargetAndIndex(nextItem, 0);
+                     Object v = readElementNode.executeWithTargetAndIndex(nextItem, 1);
+                     call(mapObj, adder, k, v);
++                    lwCount++;
+                 }
+             } catch (AbstractTruffleException ex) {
+                 iteratorCloseAbrupt(iter);
+                 throw ex;
++            } finally {
++                getRealm().lwCharge(lwCount);
+             }
+ 
+             return mapObj;
+@@ -3074,6 +3078,7 @@ public final class ConstructorBuiltins extends JSBuiltinsContainer.SwitchEnum<Co
+             }
+             IteratorRecord iter = getIteratorNode.execute(node, iterable);
+ 
++            long lwCount = 0; // Leek Wars : 1 operation par element parcouru
+             try {
+                 while (true) {
+                     Object next = iteratorStep(iter);
+@@ -3082,10 +3087,13 @@ public final class ConstructorBuiltins extends JSBuiltinsContainer.SwitchEnum<Co
+                     }
+                     Object nextValue = getIteratorValue(next);
+                     call(setObj, adder, nextValue);
++                    lwCount++;
+                 }
+             } catch (AbstractTruffleException ex) {
+                 iteratorCloseAbrupt(iter);
+                 throw ex;
++            } finally {
++                getRealm().lwCharge(lwCount);
+             }
+ 
+             return setObj;
+diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ObjectFunctionBuiltins.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ObjectFunctionBuiltins.java
+index 9b4dff47..2a9abf44 100644
+--- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ObjectFunctionBuiltins.java
++++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ObjectFunctionBuiltins.java
+@@ -420,6 +420,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
+ 
+             List<Object> ownPropertyKeys = JSObject.ownPropertyKeys(thisObj, classProfile);
+             int size = listSize.execute(ownPropertyKeys);
++            getRealm().lwCharge(size); // Leek Wars : 1 operation par propriete
+             for (int i = 0; i < size; i++) {
+                 Object key = listGet.execute(ownPropertyKeys, i);
+                 assert JSRuntime.isPropertyKey(key);
+@@ -513,7 +514,9 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
+             if (getContext().isOptionV8CompatibilityMode()) {
+                 ownPropertyKeys = JSRuntime.filterPrivateSymbols(ownPropertyKeys);
+             }
+-            return JSArray.createLazyArray(getContext(), getRealm(), ownPropertyKeys, listSize.execute(ownPropertyKeys));
++            int size = listSize.execute(ownPropertyKeys);
++            getRealm().lwCharge(size); // Leek Wars : 1 operation par cle
++            return JSArray.createLazyArray(getContext(), getRealm(), ownPropertyKeys, size);
          }
  
+         @Specialization(guards = {"!isJSObject(thisObj)", "!isForeignObject(thisObj)"})
+@@ -536,6 +539,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
+                         @Cached InlinedConditionProfile hasElements) {
+             UnmodifiableArrayList<? extends Object> keyList = enumerableOwnPropertyNamesNode.execute(thisObj);
+             int len = keyList.size();
++            getRealm().lwCharge(len); // Leek Wars
+             JSRealm realm = getRealm();
+             if (hasElements.profile(this, len > 0)) {
+                 assert keyList.stream().allMatch(Strings::isTString);
+@@ -846,6 +850,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
+             assert JSObject.isJSObject(obj) || JSRuntime.isForeignObject(obj);
+             UnmodifiableArrayList<? extends Object> keyList = enumerableOwnPropertyNames(obj);
+             int len = keyList.size();
++            getRealm().lwCharge(len); // Leek Wars : 1 operation par cle
+             JSRealm realm = getRealm();
+             if (hasElements.profile(len > 0)) {
+                 assert keyList.stream().allMatch(Strings::isTString);
+@@ -1028,6 +1033,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
+                         @Cached JSClassProfile classProfile) {
+             List<Object> ownPropertyKeys = JSObject.ownPropertyKeys(from, classProfile);
+             int size = listSize.execute(ownPropertyKeys);
++            JSRealm.get(listSize).lwCharge(size); // Leek Wars : 1 operation par propriete parcourue
+             for (int i = 0; i < size; i++) {
+                 Object nextKey = listGet.execute(ownPropertyKeys, i);
+                 assert JSRuntime.isPropertyKey(nextKey);
+@@ -1098,6 +1104,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
+             assert JSObject.isJSObject(obj) || JSRuntime.isForeignObject(obj);
+             UnmodifiableArrayList<? extends Object> list = enumerableOwnPropertyNames(obj);
+             int len = list.size();
++            getRealm().lwCharge(len); // Leek Wars : 1 operation par element
+             JSRealm realm = getRealm();
+             if (hasElements.profile(len > 0)) {
+                 return JSArray.createConstant(getContext(), realm, list.toArray());
+@@ -1153,6 +1160,7 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
+ 
+             // AddEntriesFromIterable
+             IteratorRecord iteratorRecord = getIteratorNode.execute(this, iterable);
++            long lwCount = 0; // Leek Wars : 1 operation par entree parcourue
+             try {
+                 while (true) {
+                     Object next = iteratorStepNode.execute(iteratorRecord);
+@@ -1169,11 +1177,14 @@ public final class ObjectFunctionBuiltins extends JSBuiltinsContainer.SwitchEnum
+ 
+                     Object propertyKey = toPropertyKeyNode.execute(k);
+                     JSRuntime.createDataPropertyOrThrow(target, propertyKey, v);
++                    lwCount++;
+                 }
+             } catch (AbstractTruffleException ex) {
+                 errorBranch.enter(this);
+                 iteratorCloseNode.executeAbrupt(iteratorRecord);
+                 throw ex;
++            } finally {
++                getRealm().lwCharge(lwCount);
+             }
+         }
+ 
+diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ReflectBuiltins.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ReflectBuiltins.java
+index bf8a6f87..d1ec9a5c 100644
+--- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ReflectBuiltins.java
++++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/builtins/ReflectBuiltins.java
+@@ -455,7 +455,9 @@ public class ReflectBuiltins extends JSBuiltinsContainer.SwitchEnum<ReflectBuilt
+             if (getContext().isOptionV8CompatibilityMode()) {
+                 list = JSRuntime.filterPrivateSymbols(list);
+             }
+-            return JSArray.createLazyArray(getContext(), getRealm(), list, listSize.execute(list));
++            int size = listSize.execute(list);
++            getRealm().lwCharge(size); // Leek Wars : 1 operation par cle
++            return JSArray.createLazyArray(getContext(), getRealm(), list, size);
+         }
+     }
+ 
+diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ArrayLiteralNode.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ArrayLiteralNode.java
+index 24d5c907..a308803f 100644
+--- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ArrayLiteralNode.java
++++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ArrayLiteralNode.java
+@@ -626,13 +626,17 @@ public abstract class ArrayLiteralNode extends JavaScriptNode {
+         public int executeToList(VirtualFrame frame, SimpleArrayList<Object> toList, Node node, InlinedBranchProfile growProfile) {
+             IteratorRecord iteratorRecord = getIteratorNode.execute(frame);
+             int count = 0;
+-            for (;;) {
+-                Object nextArg = iteratorStepNode.execute(frame, iteratorRecord);
+-                if (nextArg == null) {
+-                    break;
++            try {
++                for (;;) {
++                    Object nextArg = iteratorStepNode.execute(frame, iteratorRecord);
++                    if (nextArg == null) {
++                        break;
++                    }
++                    toList.add(nextArg, node, growProfile);
++                    count++;
+                 }
+-                toList.add(nextArg, node, growProfile);
+-                count++;
++            } finally {
++                getRealm().lwCharge(count); // Leek Wars : 1 operation par element copie, meme interrompu
+             }
+             return count;
+         }
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/CopyDataPropertiesNode.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/CopyDataPropertiesNode.java
 index 056e8141..260ae107 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/CopyDataPropertiesNode.java
@@ -536,17 +693,24 @@ index 82de2779..cb4046fe 100644
                      Object value = getElement(target, index, isForeign, isForeignArray);
                      Object callbackResult = callback(index, value, target, callback, callbackThisArg, currentResult);
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/IteratorToArrayNode.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/IteratorToArrayNode.java
-index 3baac312..2bd218d9 100644
+index 3baac312..53f4e63b 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/IteratorToArrayNode.java
 +++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/IteratorToArrayNode.java
-@@ -87,6 +87,7 @@ public abstract class IteratorToArrayNode extends JavaScriptNode {
-         while ((value = iteratorStepNode.execute(frame, iteratorRecord)) != null) {
-             elements.add(value, this, first ? firstGrowProfile : growProfile);
+@@ -84,8 +84,12 @@ public abstract class IteratorToArrayNode extends JavaScriptNode {
+                     @Cached InlinedBranchProfile growProfile) {
+         SimpleArrayList<Object> elements = new SimpleArrayList<>(capacity);
+         Object value;
+-        while ((value = iteratorStepNode.execute(frame, iteratorRecord)) != null) {
+-            elements.add(value, this, first ? firstGrowProfile : growProfile);
++        try {
++            while ((value = iteratorStepNode.execute(frame, iteratorRecord)) != null) {
++                elements.add(value, this, first ? firstGrowProfile : growProfile);
++            }
++        } finally {
++            getRealm().lwCharge(elements.size()); // Leek Wars : 1 operation par element copie, meme interrompu
          }
-+        getRealm().lwCharge(elements.size()); // Leek Wars : 1 operation par element copie
  
          if (CompilerDirectives.inInterpreter()) {
-             if (first) {
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/binary/JSLogicalNode.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/binary/JSLogicalNode.java
 index 26858406..2e088951 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/binary/JSLogicalNode.java
@@ -616,25 +780,41 @@ index ec7db674..2491cbf1 100644
              arr[index] = value;
          }
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/function/SpreadArgumentNode.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/function/SpreadArgumentNode.java
-index 2173a1e8..39c04fd2 100644
+index 2173a1e8..ca0e37df 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/function/SpreadArgumentNode.java
 +++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/function/SpreadArgumentNode.java
-@@ -111,6 +111,7 @@ public abstract class SpreadArgumentNode extends JavaScriptNode {
+@@ -111,16 +111,22 @@ public abstract class SpreadArgumentNode extends JavaScriptNode {
                      @Cached InlinedBranchProfile growBranch,
                      @Cached InlinedBranchProfile errorBranch) {
          IteratorRecord iteratorRecord = getIteratorNode.execute(frame);
+-        for (;;) {
+-            Object nextArg = iteratorStepNode.execute(frame, iteratorRecord);
+-            if (nextArg == null) {
+-                break;
 +        int start = argList.size();
-         for (;;) {
-             Object nextArg = iteratorStepNode.execute(frame, iteratorRecord);
-             if (nextArg == null) {
-@@ -122,6 +123,7 @@ public abstract class SpreadArgumentNode extends JavaScriptNode {
++        try {
++            for (;;) {
++                Object nextArg = iteratorStepNode.execute(frame, iteratorRecord);
++                if (nextArg == null) {
++                    break;
++                }
++                if (argList.size() >= context.getFunctionArgumentsLimit()) {
++                    errorBranch.enter(this);
++                    throw Errors.createRangeError("spreaded function argument count exceeds limit");
++                }
++                argList.add(nextArg, this, growBranch);
              }
-             argList.add(nextArg, this, growBranch);
+-            if (argList.size() >= context.getFunctionArgumentsLimit()) {
+-                errorBranch.enter(this);
+-                throw Errors.createRangeError("spreaded function argument count exceeds limit");
+-            }
+-            argList.add(nextArg, this, growBranch);
++        } finally {
++            // Leek Wars : 1 operation par element copie, meme interrompu par la limite d'arguments
++            getRealm().lwCharge(argList.size() - start);
          }
-+        getRealm().lwCharge(argList.size() - start); // Leek Wars : 1 operation par element copie
      }
  
-     @Override
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/BigInt.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/BigInt.java
 index d9f184e7..89c9e196 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/BigInt.java
@@ -746,7 +926,7 @@ index f08ab2cf..d128011c 100644
          AsyncModuleExecutionFulfilled,
          AsyncModuleExecutionRejected,
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSRealm.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSRealm.java
-index 5e7e8699..75f2d239 100644
+index 5e7e8699..2fdbd70c 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSRealm.java
 +++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSRealm.java
 @@ -427,6 +427,51 @@ public class JSRealm {
@@ -788,10 +968,10 @@ index 5e7e8699..75f2d239 100644
 +        if (lwOpsCell != null) {
 +            return false;
 +        }
-+        if (counter instanceof java.util.function.Supplier<?> supplier && supplier.get() instanceof long[] cell && cell.length >= 2) {
-+            if (scale instanceof Number number && number.doubleValue() > 0 && number.doubleValue() < 1000) {
-+                lwOpsScale = number.doubleValue();
-+            }
++        // Echelle invalide : refusee (le generateur le signale) plutot qu'une facturation fausse en silence
++        if (counter instanceof java.util.function.Supplier<?> supplier && supplier.get() instanceof long[] cell && cell.length >= 2
++                        && scale instanceof Number number && number.doubleValue() > 0 && number.doubleValue() < 1000) {
++            lwOpsScale = number.doubleValue();
 +            lwOpsCell = cell;
 +            return true;
 +        }
