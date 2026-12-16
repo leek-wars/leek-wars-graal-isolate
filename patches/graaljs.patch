@@ -440,6 +440,77 @@ index 51a234e4..b383636e 100644
                  Object val;
                  if (k == actualIndex) {
                      val = value;
+diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ArrayLiteralNode.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ArrayLiteralNode.java
+index 24d5c907..28306c0a 100644
+--- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ArrayLiteralNode.java
++++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ArrayLiteralNode.java
+@@ -634,6 +634,7 @@ public abstract class ArrayLiteralNode extends JavaScriptNode {
+                 toList.add(nextArg, node, growProfile);
+                 count++;
+             }
++            getRealm().lwCharge(count); // Leek Wars : 1 operation par element copie
+             return count;
+         }
+ 
+diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/CopyDataPropertiesNode.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/CopyDataPropertiesNode.java
+index 056e8141..260ae107 100644
+--- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/CopyDataPropertiesNode.java
++++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/CopyDataPropertiesNode.java
+@@ -59,6 +59,9 @@ import com.oracle.truffle.api.strings.TruffleString;
+ import com.oracle.truffle.js.builtins.helper.ListGetNode;
+ import com.oracle.truffle.js.builtins.helper.ListSizeNode;
+ import com.oracle.truffle.js.nodes.JavaScriptBaseNode;
++import com.oracle.truffle.api.dsl.Bind;
++import com.oracle.truffle.api.nodes.Node;
++import com.oracle.truffle.js.runtime.JSRealm;
+ import com.oracle.truffle.js.nodes.binary.JSIdenticalNode;
+ import com.oracle.truffle.js.nodes.cast.JSToStringNode;
+ import com.oracle.truffle.js.nodes.interop.ImportValueNode;
+@@ -114,9 +117,11 @@ public abstract class CopyDataPropertiesNode extends JavaScriptBaseNode {
+                     @Cached ListGetNode listGet,
+                     @Cached JSClassProfile classProfile,
+                     @Cached @Shared TruffleString.EqualNode equalsNode,
+-                    @Cached("createSameValue()") @Shared JSIdenticalNode sameValueNode) {
++                    @Cached("createSameValue()") @Shared JSIdenticalNode sameValueNode,
++                    @Bind Node node) {
+         List<Object> ownPropertyKeys = JSObject.ownPropertyKeys(source, classProfile);
+         int size = listSize.execute(ownPropertyKeys);
++        JSRealm.get(node).lwCharge(size); // Leek Wars : 1 operation par propriete parcourue
+         for (int i = 0; i < size; i++) {
+             Object nextKey = listGet.execute(ownPropertyKeys, i);
+             assert JSRuntime.isPropertyKey(nextKey);
+@@ -174,6 +179,7 @@ public abstract class CopyDataPropertiesNode extends JavaScriptBaseNode {
+         if (objInterop.isNull(from)) {
+             return target;
+         }
++        int copied = 0; // Leek Wars : 1 operation par propriete copiee
+         try {
+             if (context.getLanguageOptions().hasForeignHashProperties() && objInterop.hasHashEntries(from)) {
+                 Object entriesIterator = objInterop.getHashEntriesIterator(from);
+@@ -191,6 +197,7 @@ public abstract class CopyDataPropertiesNode extends JavaScriptBaseNode {
+                         Object propValue = importValue.executeWithTarget(value);
+                         if (!isValueExcluded(withExcludedValues, excludedValues, propValue, sameValueNode)) {
+                             JSRuntime.createDataPropertyOrThrow(target, stringKey, propValue);
++                            copied++;
+                         }
+                     }
+                 }
+@@ -206,6 +213,7 @@ public abstract class CopyDataPropertiesNode extends JavaScriptBaseNode {
+                         Object propValue = importValue.executeWithTarget(value);
+                         if (!isValueExcluded(withExcludedValues, excludedValues, propValue, sameValueNode)) {
+                             JSRuntime.createDataPropertyOrThrow(target, stringKey, propValue);
++                            copied++;
+                         }
+                     }
+                 }
+@@ -213,6 +221,7 @@ public abstract class CopyDataPropertiesNode extends JavaScriptBaseNode {
+         } catch (UnsupportedMessageException | InvalidArrayIndexException | UnknownIdentifierException e) {
+             throw Errors.createTypeErrorInteropException(from, e, "CopyDataProperties", this);
+         }
++        getRealm().lwCharge(copied);
+         return target;
+     }
+ }
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ForEachIndexCallNode.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ForEachIndexCallNode.java
 index 82de2779..cb4046fe 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/ForEachIndexCallNode.java
@@ -464,6 +535,18 @@ index 82de2779..cb4046fe 100644
                  if (!checkHasProperty || hasProperty(target, index)) {
                      Object value = getElement(target, index, isForeign, isForeignArray);
                      Object callbackResult = callback(index, value, target, callback, callbackThisArg, currentResult);
+diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/IteratorToArrayNode.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/IteratorToArrayNode.java
+index 3baac312..2bd218d9 100644
+--- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/IteratorToArrayNode.java
++++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/access/IteratorToArrayNode.java
+@@ -87,6 +87,7 @@ public abstract class IteratorToArrayNode extends JavaScriptNode {
+         while ((value = iteratorStepNode.execute(frame, iteratorRecord)) != null) {
+             elements.add(value, this, first ? firstGrowProfile : growProfile);
+         }
++        getRealm().lwCharge(elements.size()); // Leek Wars : 1 operation par element copie
+ 
+         if (CompilerDirectives.inInterpreter()) {
+             if (first) {
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/binary/JSLogicalNode.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/binary/JSLogicalNode.java
 index 26858406..2e088951 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/binary/JSLogicalNode.java
@@ -532,6 +615,26 @@ index ec7db674..2491cbf1 100644
              Object value = readNode.executeWithTargetAndIndex(obj, index);
              arr[index] = value;
          }
+diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/function/SpreadArgumentNode.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/function/SpreadArgumentNode.java
+index 2173a1e8..39c04fd2 100644
+--- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/function/SpreadArgumentNode.java
++++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/nodes/function/SpreadArgumentNode.java
+@@ -111,6 +111,7 @@ public abstract class SpreadArgumentNode extends JavaScriptNode {
+                     @Cached InlinedBranchProfile growBranch,
+                     @Cached InlinedBranchProfile errorBranch) {
+         IteratorRecord iteratorRecord = getIteratorNode.execute(frame);
++        int start = argList.size();
+         for (;;) {
+             Object nextArg = iteratorStepNode.execute(frame, iteratorRecord);
+             if (nextArg == null) {
+@@ -122,6 +123,7 @@ public abstract class SpreadArgumentNode extends JavaScriptNode {
+             }
+             argList.add(nextArg, this, growBranch);
+         }
++        getRealm().lwCharge(argList.size() - start); // Leek Wars : 1 operation par element copie
+     }
+ 
+     @Override
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/BigInt.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/BigInt.java
 index d9f184e7..89c9e196 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/BigInt.java
@@ -630,6 +733,83 @@ index d9f184e7..89c9e196 100644
          return new BigInt(value.shiftLeft(b));
      }
  
+diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSContext.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSContext.java
+index f08ab2cf..d128011c 100644
+--- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSContext.java
++++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSContext.java
+@@ -418,6 +418,7 @@ public class JSContext {
+         RegExp$9,
+         FunctionAsyncIterator,
+         IsGraalRuntime,
++        LwSetOperations,
+         SetUnhandledPromiseRejectionHandler,
+         AsyncModuleExecutionFulfilled,
+         AsyncModuleExecutionRejected,
+diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSRealm.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSRealm.java
+index 5e7e8699..252dbb8f 100644
+--- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSRealm.java
++++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSRealm.java
+@@ -427,6 +427,34 @@ public class JSRealm {
+     private JSFunctionObject promiseResolveFunctionObject;
+     private Object unhandledPromiseRejectionHandler;
+ 
++    /**
++     * Leek Wars : {compte, point de controle} du compteur d'operations de l'instrument lw-statement-counter,
++     * branche par Graal.lwSetOperations ; null hors Leek Wars. Les copies natives (spread, reste) y ajoutent
++     * leurs elements ; la sonde suivante de l'instrument voit le depassement et arrete le tour.
++     */
++    private long[] lwOpsCell;
++
++    /** Leek Wars : n operations de plus au compteur du contexte, s'il est branche. */
++    public void lwCharge(long n) {
++        long[] cell = lwOpsCell;
++        if (cell != null && n > 0) {
++            cell[0] += n;
++        }
++    }
++
++    /** Leek Wars : branche le compteur, une seule fois par realm (avant le code du joueur) ; vrai s'il est accepte. */
++    @TruffleBoundary
++    boolean lwSetOperations(Object counter) {
++        if (lwOpsCell != null) {
++            return false;
++        }
++        if (counter instanceof java.util.function.Supplier<?> supplier && supplier.get() instanceof long[] cell && cell.length >= 2) {
++            lwOpsCell = cell;
++            return true;
++        }
++        return false;
++    }
++
+     private final JSDynamicObject ordinaryHasInstanceFunction;
+     // Unlike well-known symbols, the ECMA-402 [[FallbackSymbol]] is realm-specific.
+     private final Symbol intlFallbackSymbol;
+@@ -2376,9 +2404,25 @@ public class JSRealm {
+             JSFunctionObject registerFunction = JSFunction.create(this, setUnhandledPromiseRejectionHandlerFunction(context));
+             JSObjectUtil.putDataProperty(graalObject, Strings.SET_UNHANDLED_PROMISE_REJECTION_HANDLER, registerFunction, flags);
+         }
++        // Leek Wars : configurable, pour que le prelude du generateur la retire apres l'avoir appelee
++        JSObjectUtil.putDataProperty(graalObject, Strings.LW_SET_OPERATIONS, JSFunction.create(this, lwSetOperationsFunction(context)),
++                        JSAttributes.configurableNotEnumerableNotWritable());
+         putGlobalProperty(Strings.GRAAL, graalObject);
+     }
+ 
++    private static JSFunctionData lwSetOperationsFunction(JSContext context) {
++        return context.getOrCreateBuiltinFunctionData(BuiltinFunctionKey.LwSetOperations, (c) -> {
++            return JSFunctionData.createCallOnly(c, new JavaScriptRootNode(c.getLanguage(), null, null) {
++                @Override
++                public Object execute(VirtualFrame frame) {
++                    Object[] args = frame.getArguments();
++                    Object counter = JSArguments.getUserArgumentCount(args) > 0 ? JSArguments.getUserArgument(args, 0) : null;
++                    return getRealm().lwSetOperations(counter);
++                }
++            }.getCallTarget(), 1, Strings.LW_SET_OPERATIONS);
++        });
++    }
++
+     private static JSFunctionData setUnhandledPromiseRejectionHandlerFunction(JSContext context) {
+         return context.getOrCreateBuiltinFunctionData(BuiltinFunctionKey.SetUnhandledPromiseRejectionHandler, (c) -> {
+             return JSFunctionData.createCallOnly(c, new JavaScriptRootNode(c.getLanguage(), null, null) {
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSRuntime.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSRuntime.java
 index 78025a0c..86f955f9 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/JSRuntime.java
@@ -644,7 +824,7 @@ index 78025a0c..86f955f9 100644
      }
  
 diff --git a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/Strings.java b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/Strings.java
-index e68fea60..78cbb299 100644
+index e68fea60..4f0eb19b 100644
 --- a/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/Strings.java
 +++ b/graal-js/src/com.oracle.truffle.js/src/com/oracle/truffle/js/runtime/Strings.java
 @@ -46,6 +46,7 @@ import java.util.Locale;
@@ -655,7 +835,15 @@ index e68fea60..78cbb299 100644
  import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
  import com.oracle.truffle.api.interop.InteropLibrary;
  import com.oracle.truffle.api.interop.UnsupportedMessageException;
-@@ -936,7 +937,7 @@ public final class Strings {
+@@ -424,6 +425,7 @@ public final class Strings {
+     public static final TruffleString VERSION_GRAAL_VM = constant("versionGraalVM");
+     public static final TruffleString VERSION_ECMA_SCRIPT = constant("versionECMAScript");
+     public static final TruffleString IS_GRAAL_RUNTIME = constant("isGraalRuntime");
++    public static final TruffleString LW_SET_OPERATIONS = constant("lwSetOperations");
+     public static final TruffleString SET_UNHANDLED_PROMISE_REJECTION_HANDLER = constant("setUnhandledPromiseRejectionHandler");
+     public static final TruffleString UC_PACKAGES = constant("Packages");
+     public static final TruffleString JAVA = constant("java");
+@@ -936,7 +938,7 @@ public final class Strings {
      }
  
      public static BigInteger parseBigInteger(TruffleString s, int radix) {
