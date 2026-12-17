@@ -112,7 +112,8 @@ public final class StatementCounter extends TruffleInstrument {
 		/**
 		 * {compte, point de controle} : partage avec le langage qui y ajoute ses operations natives. Sans
 		 * cellule de l'hote, le point de controle est la limite ; avec, il est au plus CHECK_INTERVAL
-		 * operations plus loin (cf {@link #arm}), et le depasser passe par {@link #checkLimit}.
+		 * operations plus loin (cf {@link #arm}), et le depasser passe par {@link #reachedLimit} (sonde JS, en
+		 * ligne) ou {@link #checkLimit} (GraalPy, derriere une frontiere).
 		 */
 		final long[] cell = { 0L, Long.MAX_VALUE };
 		/** Limite du compte : ce qui reste du budget apres l'hote, en operations comptees. */
@@ -136,20 +137,21 @@ public final class StatementCounter extends TruffleInstrument {
 			return checkLimit();
 		}
 
-		/**
-		 * Le compte a depasse cell[1] : vrai si la limite est atteinte. Sinon (point de controle d'une cellule
-		 * branchee), relit les operations de l'hote et pose le point de controle suivant.
-		 */
+		/** {@link #reachedLimit} derriere une frontiere, pour GraalPy (cf {@link #getAsBoolean}). */
 		@TruffleBoundary
 		boolean checkLimit() {
 			return reachedLimit();
 		}
 
 		/**
-		 * Corps de {@link #checkLimit}, sans frontiere : la sonde l'appelle en ligne. Un appel @TruffleBoundary,
-		 * meme jamais pris, est un appel opaque dans le code compile de chaque bloc : le compilateur suppose
-		 * toute la memoire modifiee et ne sort plus rien des boucles (fannkuch x3,4, spectral_norm x3,4).
-		 * Rien ici n'alloue ni n'appelle : la cellule de l'hote se lit en memoire brute.
+		 * Le compte a depasse cell[1] : vrai si la limite est atteinte. Sinon (point de controle d'une cellule
+		 * branchee), relit les operations de l'hote et pose le point de controle suivant.
+		 *
+		 * <p>Sans frontiere : la sonde JS l'appelle en ligne. Un appel @TruffleBoundary, meme jamais pris, est un
+		 * appel opaque dans le code compile de chaque bloc : le compilateur suppose toute la memoire modifiee et
+		 * ne sort plus rien des boucles. Ce qu'il appelle (refreshHost, updateLimit, arm) est donc compile dans
+		 * chaque sonde : ni allocation, ni appel hors de l'evaluation partielle (journal, collection, exception) ;
+		 * la cellule de l'hote se lit en memoire brute.
 		 */
 		boolean reachedLimit() {
 			refreshHost();
