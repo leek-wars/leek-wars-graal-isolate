@@ -149,12 +149,13 @@ public final class StatementCounter extends TruffleInstrument {
 		 *
 		 * <p>Sans frontiere : la sonde JS l'appelle en ligne. Un appel @TruffleBoundary, meme jamais pris, est un
 		 * appel opaque dans le code compile de chaque bloc : le compilateur suppose toute la memoire modifiee et
-		 * ne sort plus rien des boucles. Ce qu'il appelle (refreshHost, updateLimit, arm) est donc compile dans
-		 * chaque sonde : ni allocation, ni appel hors de l'evaluation partielle (journal, collection, exception) ;
-		 * la cellule de l'hote se lit en memoire brute.
+		 * ne sort plus rien des boucles. Ce qu'il appelle (readHost, arm) est donc compile dans chaque sonde,
+		 * et garde court : ni allocation, ni appel hors de l'evaluation partielle (journal, collection,
+		 * exception) ; la cellule de l'hote se lit en memoire brute. En ligne seulement au dernier niveau de
+		 * compilation de la sonde (cf countJs) ; ailleurs, derriere la frontiere de {@link #checkLimit}.
 		 */
 		boolean reachedLimit() {
-			refreshHost();
+			readHost();
 			if (cell[0] > limit) {
 				return true;
 			}
@@ -170,8 +171,9 @@ public final class StatementCounter extends TruffleInstrument {
 		 * pas des boucles, ralentissait de 15 % la plus simple).
 		 */
 		private void arm() {
-			long next = cell[0] > Long.MAX_VALUE - CHECK_INTERVAL ? Long.MAX_VALUE : cell[0] + CHECK_INTERVAL;
-			cell[1] = hostCell == 0 ? limit : Math.min(limit, next);
+			long count = cell[0];
+			// min(limit, count + CHECK_INTERVAL) sans debordement (limit >= 0)
+			cell[1] = hostCell == 0 || count >= limit - CHECK_INTERVAL ? limit : count + CHECK_INTERVAL;
 		}
 
 		/** Total du tour, dans l'unite du budget. */
@@ -199,22 +201,39 @@ public final class StatementCounter extends TruffleInstrument {
 			return true;
 		}
 
-		/** Relit les operations de la cellule de l'hote, si elle est branchee, et la limite si elles ont change. */
-		@SuppressWarnings("removal") // Unsafe.getLong(adresse) : comme GraalPy dans la meme image
+		/** {@link #readHost}, puis le point de controle suivant si la limite a change. */
 		void refreshHost() {
+			if (readHost()) {
+				arm();
+			}
+		}
+
+		/**
+		 * Relit les operations de la cellule de l'hote, si elle est branchee, et la limite si elles ont change
+		 * (vrai alors) ; le point de controle reste a reposer.
+		 */
+		@SuppressWarnings("removal") // Unsafe.getLong(adresse) : comme GraalPy dans la meme image
+		private boolean readHost() {
 			if (hostCell != 0) {
 				long current = UNSAFE.getLong(hostCell + HOST_OFFSET);
 				if (current != host) {
 					host = current;
-					updateLimit();
+					limit = limitAfterHost();
+					return true;
 				}
 			}
+			return false;
 		}
 
-		/** Limite du compte : ce qui reste du budget apres l'hote, en operations comptees (0 si l'hote l'a deja epuise). */
+		/** Limite du compte et point de controle suivant, apres un changement du budget ou des operations de l'hote. */
 		private void updateLimit() {
-			limit = budget == Long.MAX_VALUE ? Long.MAX_VALUE : (long) Math.floor(Math.max(0, budget - host) / factor);
+			limit = limitAfterHost();
 			arm();
+		}
+
+		/** Ce qui reste du budget apres l'hote, en operations comptees (0 si l'hote l'a deja epuise). */
+		private long limitAfterHost() {
+			return budget == Long.MAX_VALUE ? Long.MAX_VALUE : (long) Math.floor(Math.max(0, budget - host) / factor);
 		}
 
 		@ExportMessage boolean isExecutable() { return true; }
@@ -448,7 +467,11 @@ public final class StatementCounter extends TruffleInstrument {
 				protected void onEnter(VirtualFrame frame) {
 					CounterObject counter = counters.get();
 					long[] cell = counter.cell;
-					if (CompilerDirectives.injectBranchProbability(CompilerDirectives.SLOWPATH_PROBABILITY, (cell[0] += weight) > cell[1]) && counter.reachedLimit()) {
+					// Le controle en ligne grossit chaque sonde : au premier niveau de compilation (et dans
+					// l'interpreteur), il reste derriere la frontiere, pour compiler vite et petit ; le dernier
+					// niveau, qui garde le code longtemps, le prend en ligne. Meme resultat, meme point de coupure.
+					if (CompilerDirectives.injectBranchProbability(CompilerDirectives.SLOWPATH_PROBABILITY, (cell[0] += weight) > cell[1])
+							&& (CompilerDirectives.hasNextTier() ? counter.checkLimit() : counter.reachedLimit())) {
 						throw limitReached(head);
 					}
 				}
