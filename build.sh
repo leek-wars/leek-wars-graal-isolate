@@ -83,7 +83,10 @@ git -C "$WORK/graalpython" checkout -q "$GRAALPYTHON_COMMIT" || fail "graalpytho
 
 ### 2. Patches + source de l'instrument
 step "Application des patches"
-git -C "$WORK/graal" checkout -q -- . && git -C "$WORK/graal" apply "$PWD/patches/graal.patch"
+# SandboxMemoryLimitGuard.java, cree par graal.patch : meme cas que LwIntLimit.java ci-dessous.
+git -C "$WORK/graal" reset -q && git -C "$WORK/graal" checkout -q -- . \
+    && git -C "$WORK/graal" clean -fdq -- truffle/src/com.oracle.truffle.sandbox/src \
+    && git -C "$WORK/graal" apply "$PWD/patches/graal.patch"
 # LwIntLimit.java, cree par graalpython.patch : apres un run interrompu, checkout ne le retire pas et
 # apply le refuserait. Seulement les sources patchees, pas les sorties de build.
 git -C "$WORK/graalpython" clean -fdq -- graalpython/com.oracle.graal.python/src

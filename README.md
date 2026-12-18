@@ -66,6 +66,17 @@ exécuter des binaires depuis l'arbre de build :
   optionnel du smoke test LLVM (`LW_SKIP_TOOLCHAIN_TEST`). Et une correction du générateur
   du Bytecode DSL de Truffle (chemin lent de `tag.leave`), pour des contextes qui exécutent le
   même code en parallèle ; détails après réponse de l'amont, à qui elle est signalée.
+  Enfin `sandbox.MaxHeapMemory` (`SandboxMemoryLimitGuard`, nouveau fichier : `build.sh` le retire
+  avant d'appliquer le patch) : la mesure du retenu tourne sur un autre thread pendant que le guest
+  alloue ; pour une Map ou un dict de millions de petits objets, le GC Serial de l'isolate l'affamait
+  et le guest remplissait l'isolate sans être coupé. Une mesure affamée (en cours depuis 250 ms,
+  vieille génération qui grandit d'un huitième du cap, autant alloué par le guest) le suspend par
+  tranches (3 fois le temps qu'il a tourné, 9 fois au-delà d'un demi-isolate, 0,5 s au plus) jusqu'à
+  conclure, sans repartir de zéro ; un guest dont le tas ne grandit pas n'est pas suspendu. Et une
+  mesure n'est demandée que si une borne tirée des générations du GC dépasse aussi le cap : en amont,
+  toute allocation comptait, et un guest qui alloue des temporaires en avait une en continu. La
+  suspension est une action « side-effecting » : `TruffleContext.pause()` faisait de l'interruption
+  du watchdog pendant la pause une erreur interne (AssertionError), et le contexte était perdu.
 - `patches/graaljs.patch` — enregistre le projet mx `com.leekwars.truffle.instrument` + la
   distribution module `LW_INSTRUMENT` dans la suite graal-js ; gaté `LW_ISOLATE_INSTRUMENT=1`,
   l'ajoute aux `additional_image_path_artifacts` de l'image isolate +
