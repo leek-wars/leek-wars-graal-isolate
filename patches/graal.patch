@@ -44,7 +44,7 @@ index 89174b7f..290631f3 100644
          return null;
      }
 diff --git a/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxMemoryLimitChecker.java b/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxMemoryLimitChecker.java
-index d80da898..d797a3b4 100644
+index d80da898..7fed258c 100644
 --- a/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxMemoryLimitChecker.java
 +++ b/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxMemoryLimitChecker.java
 @@ -64,11 +64,15 @@ final class SandboxMemoryLimitChecker extends SandboxCheckerScheduler.SandboxChe
@@ -112,7 +112,13 @@ index d80da898..d797a3b4 100644
          }
  
          return true;
-@@ -173,6 +186,7 @@ final class SandboxMemoryLimitChecker extends SandboxCheckerScheduler.SandboxChe
+@@ -168,11 +181,12 @@ final class SandboxMemoryLimitChecker extends SandboxCheckerScheduler.SandboxChe
+             return;
+         }
+         if (System.currentTimeMillis() - lastRetainedSizeComputationRequestTime >= retainedBytesCheckInterval) {
+-            retainedSizeComputationResultFuture = instrument.submitInRetainedSizeCheckerExecutor(new SandboxMemoryLimitRetainedSizeChecker(c, getCheckCount()));
++            retainedSizeComputationResultFuture = instrument.submitInRetainedSizeCheckerExecutor(lwGuard.timed(new SandboxMemoryLimitRetainedSizeChecker(c, getCheckCount())));
+             if (retainedSizeComputationResultFuture != null) {
                  lastRetainedSizeComputationRequestAllocatedBytes = allocatedBytes;
                  retainedSizeComputationRequested = true;
                  lastRetainedSizeComputationRequestTime = System.currentTimeMillis();
@@ -130,10 +136,10 @@ index d80da898..d797a3b4 100644
      }
 diff --git a/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxMemoryLimitGuard.java b/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxMemoryLimitGuard.java
 new file mode 100644
-index 00000000..bb8b3d96
+index 00000000..867148ce
 --- /dev/null
 +++ b/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxMemoryLimitGuard.java
-@@ -0,0 +1,332 @@
+@@ -0,0 +1,509 @@
 +/*
 + * Leek Wars addition to the sandbox of Truffle (graal-isolate, patches/graal.patch), under the license of this
 + * module (UPL 1.0).
@@ -143,6 +149,8 @@ index 00000000..bb8b3d96
 +import java.lang.management.GarbageCollectorMXBean;
 +import java.lang.management.ManagementFactory;
 +import java.lang.management.MemoryPoolMXBean;
++import java.lang.management.ThreadMXBean;
++import java.util.concurrent.Callable;
 +import java.util.concurrent.Future;
 +import java.util.concurrent.TimeUnit;
 +
@@ -154,43 +162,65 @@ index 00000000..bb8b3d96
 + * Leek Wars: when to compute the retained size of a context, and how to let the computation conclude, for one
 + * {@link SandboxMemoryLimitChecker}, on its thread.
 + * <p>
-+ * The computation runs on another thread while the guest runs. A guest that fills a map with millions of small
++ * The computation runs on its own thread while the guest runs. A guest that fills a map with millions of small
 + * objects starved it: the Serial GC of the isolate, triggered by the allocations of the guest, stops every thread,
-+ * and the guest filled the isolate before the computation could conclude. A computation is starved when, still
-+ * running {@link #STARVED_NANOS} after its request, the heap grows: the old generation holds an eighth of the limit
-+ * more than at the request or after the last complete collection, and the guest allocated as much since the
-+ * request. The guest is then paused by
-+ * slices while it keeps allocating, until the computation concludes: three times as long as it ran since the last
-+ * slice, nine times when more than half of the isolate is used. The computation goes on during the slices and
-+ * between them, it is never restarted. A guest whose heap does not grow is not paused: its computations conclude
-+ * or not, as upstream. The growth is that of the isolate: a guest with a pending computation that allocates can be
-+ * paused for another one that fills the isolate.
++ * and the guest filled the isolate before the computation could conclude. The guest is then paused by slices while
++ * it keeps allocating, until the computation concludes, without restarting it.
++ * <p>
++ * The isolate is shared by the contexts of every fight of a worker: the decision to pause a guest reads that guest
++ * and its own computation, not the heap of the isolate, else a guest under its limit was paused for another one that
++ * fills the isolate (the collections of the isolate only discount the CPU time of the computation: they can withhold
++ * a pause, never cause one). A guest is paused when, {@link #STARVED_NANOS} after the request:
++ * <ul>
++ * <li>its own heap may grow toward the limit: it has no concluded computation yet, its last two computations (the
++ * first one and the empty context before the second) grew at a rate that reaches the limit with what it allocated
++ * since, or the pending computation already walked a quarter of the limit more than the last one (its CPU time
++ * without the collections of the isolate, at the rate of the last one);</li>
++ * <li>its computation is starved: its thread got less than half of the time since the request or the last slice;</li>
++ * <li>the guest allocated {@link #STARVING_BYTES} since the request or the last slice.</li>
++ * </ul>
++ * The first slice lasts {@link #MIN_SLICE_NANOS}, to see whether pausing helps: whether the computation got
++ * {@link #HELPED_SHARE} of it at least. Then, while the slices help (the computation got as much of all of them,
++ * each up to the check that ended it), until the computation concludes, slices of {@link #MAX_SLICE_NANOS} follow
++ * one another: the guest runs only between two checks of the context. When they do not help (the computation is starved by another guest), a first slice comes again after
++ * {@link #UNHELPED_RUN_NANOS} of run, twice as long each time. A context that turns inactive starts again with a
++ * first slice.
 + * <p>
 + * Upstream, a computation is requested whenever the retained size of the last one plus the bytes allocated since
 + * exceed the limit: a guest that allocates many short-lived objects had a computation running all the time. The
 + * request also waits for an upper bound from the generations of the isolate to exceed the limit
-+ * ({@link #mayExceed}). A bound only decides when to compute: the limit is enforced by the computation alone.
-+ * Without the generations of the Serial GC, the guest is never paused, and only the heap bounds the retained size.
++ * ({@link #mayExceed}): the bound only defers a computation the context cannot need, it never pauses the guest, and
++ * the limit is enforced by the computation alone.
 + */
 +final class SandboxMemoryLimitGuard {
 +
-+    /** Age of a computation from which it can be starved. */
++    /** Age of a computation from which the guest can be paused for it. */
 +    private static final long STARVED_NANOS = 250_000_000L;
 +    /** Allocations of the guest since the request or the last slice for a slice. */
 +    private static final long STARVING_BYTES = 16L << 20;
 +    private static final long MIN_SLICE_NANOS = 100_000_000L;
++    /**
++     * Share of the slices the computation gets when they help. A computation starved by another guest gets a tenth
++     * at most; one that the paused guest starved, a half or more, less what the collections it triggers take.
++     */
++    private static final double HELPED_SHARE = 0.3;
 +    /** Longest slice: an interrupt of the context waits for its end (cf GuestPause). */
 +    private static final long MAX_SLICE_NANOS = 500_000_000L;
-+    /** Pause per unit of run of the guest, and when more than half of the isolate is used. */
-+    private static final long PAUSE_PER_RUN = 3;
-+    private static final long PRESSURE_PAUSE_PER_RUN = 9;
++    /**
++     * Run of the guest after slices that did not help, before the next one, of {@link #MIN_SLICE_NANOS}: doubled at
++     * each one that did not help, up to {@link #MAX_UNHELPED_SHIFT} times.
++     */
++    private static final long UNHELPED_RUN_NANOS = 1_000_000_000L;
++    private static final int MAX_UNHELPED_SHIFT = 3;
 +
 +    private final SandboxInstrument instrument;
-+    /** An eighth of the limit: the growth of the heap that makes a computation starved. */
-+    private final long growthBytes;
++    private final long limit;
 +    private final Generations generations = Generations.get();
 +
-+    /** Complete collections and old generation at the pending request, and at the request of the last result. */
++    /*
++     * Bound of mayExceed: complete collections and old generation at the pending request, and at the request of the
++     * last result.
++     */
 +    private long requestComplete;
 +    private long requestOld;
 +    private long anchorComplete = -1;
@@ -203,29 +233,47 @@ index 00000000..bb8b3d96
 +    private long requestBound;
 +    /** Young collections seen, allocated bytes at the previous check and before the last young collection. */
 +    private long youngCount = -1;
-+    private long previousAllocated;
++    private long allocatedAtCheck;
 +    private long allocatedBeforeYoung;
-+    /** Complete collections seen, and the old generation at the first check after the last one. */
-+    private long completeCount = -1;
-+    private long oldAfterComplete;
 +
++    /*
++     * History of this context: its last two results, its allocated bytes at their request, the CPU time of the last
++     * one. Before the first two, the context created empty.
++     */
++    private long lastRetained = -1;
++    private long lastRequestAllocated;
++    private long previousRetained;
++    private long previousRequestAllocated;
++    private long lastCpuNanos;
++
++    /* Pending computation. */
++    private Computation computation;
 +    private long requestNanos;
 +    private long requestAllocated;
-+    /** Since the request, the old generation grew by an eighth of the limit, the guest allocated as much (cf track). */
-+    private boolean growing;
-+    /** The pending computation is starved: the guest is paused by slices until it concludes (the pauses free the GC). */
-+    private boolean starved;
 +    private long starvingFromAllocated;
++    /** Time and CPU time of the computation from which its share is measured: the request, or the end of the last judged slice. */
++    private long windowNanos;
++    private long windowCpu;
++    /** Whether the slices help: the computation got {@link #HELPED_SHARE} of them at least. */
++    private boolean helped;
 +    private GuestPause pause;
 +    private long pauseStartNanos;
-+    private long pauseEndNanos;
++    private long pauseStartCpu;
 +    private long sliceNanos;
-+    private long runNanos;
++    /** No slice before this time: the end of the last one, later when the slices did not help. */
++    private long resumeNanos;
 +    private long pausedNanos;
++    /** Time from the start of each slice to the check that ended it, and CPU time of the computation meanwhile. */
++    private long sliceSpanNanos;
++    private long sliceCpuNanos;
++    /** Slices of the pending computation that did not help in a row. */
++    private int unhelped;
++    /** Collection time of the isolate at the request, in ms. */
++    private long requestGcMillis;
 +
 +    SandboxMemoryLimitGuard(SandboxInstrument instrument, long limit) {
 +        this.instrument = instrument;
-+        this.growthBytes = limit / 8;
++        this.limit = limit;
 +    }
 +
 +    /** At each check of the context. */
@@ -234,27 +282,17 @@ index 00000000..bb8b3d96
 +        starvingFromAllocated = Math.min(starvingFromAllocated, allocatedBytes);
 +        allocatedBeforeYoung = Math.min(allocatedBeforeYoung, allocatedBytes);
 +        requestAllocated = Math.min(requestAllocated, allocatedBytes);
++        lastRequestAllocated = Math.min(lastRequestAllocated, allocatedBytes);
++        previousRequestAllocated = Math.min(previousRequestAllocated, lastRequestAllocated);
 +        Generations g = generations;
-+        if (g == null) {
-+            return;
++        if (g != null) {
++            long young = g.young.getCollectionCount();
++            if (young != youngCount) {
++                youngCount = young;
++                allocatedBeforeYoung = allocatedAtCheck;
++            }
 +        }
-+        long complete = g.complete.getCollectionCount();
-+        if (complete != completeCount) {
-+            // the live objects of the isolate, plus what young collections promoted since this one
-+            completeCount = complete;
-+            oldAfterComplete = g.old.getUsage().getUsed();
-+        }
-+        // promoted since the request, or since the last complete collection: garbage of the old generation at
-+        // the request, freed by a complete collection, does not hide a growth
-+        if (!growing && allocatedBytes - requestAllocated > growthBytes && g.old.getUsage().getUsed() - Math.min(requestOld, oldAfterComplete) > growthBytes) {
-+            growing = true;
-+        }
-+        long young = g.young.getCollectionCount();
-+        if (young != youngCount) {
-+            youngCount = young;
-+            allocatedBeforeYoung = previousAllocated;
-+        }
-+        previousAllocated = allocatedBytes;
++        allocatedAtCheck = allocatedBytes;
 +    }
 +
 +    /**
@@ -283,6 +321,13 @@ index 00000000..bb8b3d96
 +        return g.survivor.getUsage().getUsed() + Math.max(0, allocatedBytes - allocatedBeforeYoung);
 +    }
 +
++    /** The task of a computation, timed by its own thread. */
++    Callable<SandboxMemoryLimitRetainedSizeChecker.Result> timed(SandboxMemoryLimitRetainedSizeChecker task) {
++        Computation timed = new Computation(task);
++        computation = timed;
++        return timed;
++    }
++
 +    void onRequest(long allocatedBytes) {
 +        Generations g = generations;
 +        if (g != null) {
@@ -295,9 +340,15 @@ index 00000000..bb8b3d96
 +        requestNanos = System.nanoTime();
 +        requestAllocated = allocatedBytes;
 +        starvingFromAllocated = allocatedBytes;
-+        growing = false;
-+        starved = false;
++        requestGcMillis = gcMillis(g);
++        windowNanos = requestNanos;
++        windowCpu = 0;
++        helped = true;
++        unhelped = 0;
++        resumeNanos = requestNanos;
 +        pausedNanos = 0;
++        sliceSpanNanos = 0;
++        sliceCpuNanos = 0;
 +    }
 +
 +    /** The computation concluded: its retained size holds from its request on. */
@@ -305,6 +356,14 @@ index 00000000..bb8b3d96
 +        anchorComplete = requestComplete;
 +        anchorOld = requestOld;
 +        beyondGenerations = Math.max(beyondGenerations, retainedBytes - requestBound);
++        if (lastRetained >= 0) {
++            previousRetained = lastRetained;
++            previousRequestAllocated = lastRequestAllocated;
++        }
++        lastRetained = retainedBytes;
++        lastRequestAllocated = requestAllocated;
++        lastCpuNanos = computationCpu(0);
++        computation = null;
 +    }
 +
 +    /** Guest paused for the pending computation, in ns. */
@@ -317,52 +376,176 @@ index 00000000..bb8b3d96
 +        long now = System.nanoTime();
 +        if (pause != null) {
 +            if (now - pauseStartNanos >= sliceNanos) {
-+                // the guest ends the slice itself, timed from when it paused: forgotten, not released
-+                endSlice(now);
++                // released here, not when the guest times it: a slice that started late does not overlap the next one
++                pause.release();
++                endSlice(now, c);
 +            }
-+        } else if (allocatedBytes - starvingFromAllocated >= STARVING_BYTES && now - pauseEndNanos >= runNanos &&
-+                        (starved || (growing && now - requestNanos >= STARVED_NANOS))) {
-+            starved = true;
-+            // the checker runs late while the GC is busy: a slice in proportion to what the guest ran since the last one
-+            long ran = now - Math.max(pauseEndNanos, requestNanos);
-+            long pausePerRun = usedHeapBytes() > Runtime.getRuntime().maxMemory() / 2 ? PRESSURE_PAUSE_PER_RUN : PAUSE_PER_RUN;
-+            sliceNanos = Math.max(MIN_SLICE_NANOS, Math.min(MAX_SLICE_NANOS, ran * pausePerRun));
-+            runNanos = sliceNanos / pausePerRun;
-+            TruffleContext truffleContext = c.getTruffleContext();
-+            GuestPause p = new GuestPause(truffleContext, sliceNanos);
-+            try {
-+                p.future = instrument.environment.submitThreadLocal(truffleContext, null, p);
-+            } catch (RuntimeException e) {
-+                if (!truffleContext.isClosed()) {
-+                    SandboxInstrument.logAlways(instrument, c, "Pause of the guest for a starved retained size computation failed!", e);
-+                    starved = false;
-+                }
-+                return;
-+            }
-+            pause = p;
-+            pauseStartNanos = now;
-+            starvingFromAllocated = allocatedBytes;
++            return;
 +        }
++        boolean helping = pausedNanos > 0 && helped;
++        if (now - requestNanos < STARVED_NANOS || now - resumeNanos < 0 || (!helping && allocatedBytes - starvingFromAllocated < STARVING_BYTES)) {
++            return;
++        }
++        long cpu = computationCpu(0);
++        if (cpu < 0) {
++            return; // no CPU time of threads: never paused, as upstream
++        }
++        double share = (double) (cpu - windowCpu) / Math.max(1, now - windowNanos);
++        // a first slice, to see whether pausing helps: a starved computation of a context without a result yet or growing
++        if (!helping && (share >= 0.5 || !mayGrow(allocatedBytes, cpu))) {
++            return;
++        }
++        // while the slices help, the guest runs only between two of them, at the next check
++        long slice = helping ? MAX_SLICE_NANOS : MIN_SLICE_NANOS;
++        TruffleContext truffleContext = c.getTruffleContext();
++        GuestPause p = new GuestPause(truffleContext, slice);
++        try {
++            p.future = instrument.environment.submitThreadLocal(truffleContext, null, p);
++        } catch (RuntimeException e) {
++            if (!truffleContext.isClosed()) {
++                SandboxInstrument.logAlways(instrument, c, "Pause of the guest for a starved retained size computation failed!", e);
++                resumeNanos = now + (UNHELPED_RUN_NANOS << MAX_UNHELPED_SHIFT);
++            }
++            return;
++        }
++        SandboxInstrument.log(instrument, c, "[memory-limit-guard] Guest paused %dms for a retained size computation running for %dms, its share %.2f.",
++                        slice / 1_000_000, (now - requestNanos) / 1_000_000, share);
++        pause = p;
++        sliceNanos = slice;
++        pauseStartNanos = now;
++        pauseStartCpu = cpu;
++        starvingFromAllocated = allocatedBytes;
 +    }
 +
-+    /** Ends the pause of the guest, if any: computation concluded, context inactive or closed. */
++    /**
++     * Whether the retained size of this context may grow toward its limit, from its own computations: none
++     * concluded yet, the last two grew at a rate that reaches the limit with what the guest allocated since, or the
++     * pending one, at {@code cpu} ns, already walked a quarter of the limit more than the last one.
++     */
++    private boolean mayGrow(long allocatedBytes, long cpu) {
++        if (lastRetained < 0) {
++            return true;
++        }
++        if (lastCpuNanos > 0) {
++            // the CPU time of the computation counts the collections it triggers (the Serial GC runs on the thread
++            // that allocates), of every guest: the walk since the request, at least, without the collections of the
++            // isolate, at the rate of the last computation, at most
++            long walkCpu = cpu - (gcMillis(generations) - requestGcMillis) * 1_000_000L;
++            if ((double) walkCpu * lastRetained / lastCpuNanos > lastRetained + limit / 4) {
++                return true;
++            }
++        }
++        if (lastRetained > previousRetained && lastRequestAllocated > previousRequestAllocated) {
++            double growthPerByte = (double) (lastRetained - previousRetained) / (lastRequestAllocated - previousRequestAllocated);
++            return lastRetained + growthPerByte * (allocatedBytes - lastRequestAllocated) > limit;
++        }
++        return false;
++    }
++
++    /**
++     * Ends the pause of the guest, if any: computation concluded, context inactive or closed. An inactive context
++     * starts again with a first slice: the computation may have had the CPU meanwhile.
++     */
 +    void release() {
 +        if (pause != null) {
 +            pause.release();
-+            endSlice(System.nanoTime());
++            endSlice(System.nanoTime(), null);
++        }
++        helped = false;
++    }
++
++    /** Ends the slice; {@code judgedBy} judges whether the slices help, null: the slice ended early. */
++    private void endSlice(long now, SandboxContext judgedBy) {
++        pause = null;
++        resumeNanos = now;
++        pausedNanos += Math.min(sliceNanos, now - pauseStartNanos);
++        long cpu = computationCpu(-1);
++        if (judgedBy == null || cpu < 0) {
++            return;
++        }
++        // the slices help when the computation got the CPU while the guest was paused: the guest starved it. Over all
++        // of them, each up to the check that ended it: the computation allocates too, a collection can take a slice.
++        sliceSpanNanos += now - pauseStartNanos;
++        sliceCpuNanos += cpu - pauseStartCpu;
++        double share = (double) sliceCpuNanos / Math.max(1, sliceSpanNanos);
++        helped = share >= HELPED_SHARE;
++        windowNanos = now;
++        windowCpu = cpu;
++        if (helped) {
++            unhelped = 0;
++        } else {
++            resumeNanos = now + (UNHELPED_RUN_NANOS << Math.min(unhelped++, MAX_UNHELPED_SHIFT));
++            SandboxInstrument.log(instrument, judgedBy, "[memory-limit-guard] Pauses did not help the retained size computation, its share %.2f.", share);
 +        }
 +    }
 +
-+    private void endSlice(long now) {
-+        pause = null;
-+        pauseEndNanos = now;
-+        pausedNanos += Math.min(sliceNanos, now - pauseStartNanos);
++    /** CPU time of the pending computation, {@code none} without one. */
++    private long computationCpu(long none) {
++        Computation running = computation;
++        return running != null ? running.cpuNanos() : none;
++    }
++
++    /** Collection time of the isolate, in ms; 0 without the generations of the Serial GC. */
++    private static long gcMillis(Generations g) {
++        return g == null ? 0 : g.young.getCollectionTime() + g.complete.getCollectionTime();
 +    }
 +
 +    /** Used bytes of the heap of the isolate. */
 +    private static long usedHeapBytes() {
 +        Runtime runtime = Runtime.getRuntime();
 +        return runtime.totalMemory() - runtime.freeMemory();
++    }
++
++    /** A computation, with the CPU time of its thread since it started. */
++    private static final class Computation implements Callable<SandboxMemoryLimitRetainedSizeChecker.Result> {
++        /** Dropped once done: it holds the context. */
++        private SandboxMemoryLimitRetainedSizeChecker task;
++        private volatile long threadId = -1;
++        private volatile long startCpu = -1;
++        private volatile long endCpu = -1;
++
++        Computation(SandboxMemoryLimitRetainedSizeChecker task) {
++            this.task = task;
++        }
++
++        @Override
++        public SandboxMemoryLimitRetainedSizeChecker.Result call() {
++            startCpu = threadCpuNanos(-1);
++            threadId = SandboxInstrument.getCurrentThreadId();
++            try {
++                return task.call();
++            } finally {
++                task = null;
++                endCpu = threadCpuNanos(-1);
++            }
++        }
++
++        /** CPU time of the computation so far, 0 before it starts, -1 without CPU time of threads. */
++        long cpuNanos() {
++            if (threadId < 0) {
++                return 0;
++            }
++            long start = startCpu;
++            long now = endCpu;
++            if (now < 0) {
++                now = threadCpuNanos(threadId);
++                long end = endCpu;
++                if (end >= 0) {
++                    now = end; // ended meanwhile: the thread may run another computation already
++                }
++            }
++            return start < 0 || now < 0 ? -1 : now - start;
++        }
++
++        /** CPU time of a thread, of the current one for -1; -1 when not supported. */
++        private static long threadCpuNanos(long id) {
++            ThreadMXBean threads = SandboxThreadContext.THREAD_BEAN;
++            try {
++                return id < 0 ? threads.getCurrentThreadCpuTime() : threads.getThreadCpuTime(id);
++            } catch (UnsupportedOperationException e) {
++                return -1;
++            }
++        }
 +    }
 +
 +    /**
@@ -466,3 +649,16 @@ index 00000000..bb8b3d96
 +        }
 +    }
 +}
+diff --git a/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxThreadContext.java b/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxThreadContext.java
+index 6e9842be..e83d743b 100644
+--- a/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxThreadContext.java
++++ b/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxThreadContext.java
+@@ -53,7 +53,7 @@ import com.sun.management.ThreadMXBean;
+ final class SandboxThreadContext {
+ 
+     // getThreadMXBean is synchronized so better cache it to avoid contention
+-    private static final ThreadMXBean THREAD_BEAN = (ThreadMXBean) ManagementFactory.getThreadMXBean();
++    static final ThreadMXBean THREAD_BEAN = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+ 
+     static final class ThreadReference extends WeakReference<Thread> {
+         final SandboxThreadContext threadContext;
