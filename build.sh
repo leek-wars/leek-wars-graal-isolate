@@ -15,27 +15,27 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 ### Pins de version — à mettre à jour ENSEMBLE lors d'un bump GraalVM (voir README)
-GRAAL_VERSION=25.1.3
-# Commit de oracle/graal épinglé par la suite graalPYTHON (mx.graalpython/suite.py ->
-# regex -> version) : le plus récent des deux pins graaljs/graalpython (même ligne 25.1,
-# graaljs tolère un graal plus récent, l'inverse est risqué).
-GRAAL_COMMIT=2143cd9f4e3c06b5518d1cbd23c09a918bc9cb58
-GRAALJS_TAG=graal-25.1.3
-GRAALPYTHON_TAG=graal-25.1.3
+GRAAL_VERSION=25.6.5.1
+# Commit du tag graal-25.6.5.1 de oracle/graal, dont sont tirés les jars Maven de même version que
+# charge le générateur. Il est postérieur aux pins des suites graaljs et graalpython (suite.py ->
+# regex -> version), qui tolèrent un graal plus récent de la même ligne ; l'inverse est risqué.
+GRAAL_COMMIT=db58d6521e3030e12eb3a26bfb1a92f0123c6de9
+GRAALJS_TAG=graal-25.6.5.1
+GRAALPYTHON_TAG=graal-25.6.5.1
 # Commits des tags (un tag se déplace, un commit non) : le checkout par commit d'un clone
 # superficiel du tag échoue si le tag a bougé.
-GRAALJS_COMMIT=b86c15a3600750a255d716828a6b111d99594d4c
-GRAALPYTHON_COMMIT=a88321e8b4440a08abaa7b163a85e038a39ec9a0
-MX_COMMIT=22381992c7322f661498cd6101144f0f49c72ae1   # tag 7.83.0, exigé par la suite graalpython (>= common.json)
+GRAALJS_COMMIT=0d3eadf1b4d495a8860f0cc28a120d6ae694b922
+GRAALPYTHON_COMMIT=8315e7d6ba8203d81e1c444400f2644b2793e406
+MX_COMMIT=ef054fc6eca1d516820bd040efa3c0a0f6ef1899   # tag 7.88.0, celui de common.json (>= suite graalpython)
 JDK_ID=labsjdk-ce-latest   # résolu via graal/common.json
 # Release STABLE de la MÊME ligne (repo graalvm/graalvm-ce-builds) : sert de
-# BOOTSTRAP_GRAALVM (son native-image doit être de la ligne 25.1 : un builder 25.2+
+# BOOTSTRAP_GRAALVM (son native-image doit être de la ligne 25.6 : un builder d'une autre ligne
 # échoue l'assertion de version TruffleAPIFeature) et évite de construire le stage1
 # GraalVM localement. NE PAS reprendre un nightly de graalvm-ce-dev-builds : ils sont
 # purgés au fil de l'eau (le pin 25.1.3-dev-20260621 est devenu 404).
-BOOTSTRAP_URL="https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.1.3/graalvm-community-jdk-25i1-25.0.3_linux-x64_bin.tar.gz"
+BOOTSTRAP_URL="https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-25.6.5.1/graalvm-community-jdk-25i6-25.0.5.1_linux-x64_bin.tar.gz"
 # Son native-image construit l'image : l'archive est vérifiée (sha256 du .sha256 de la release).
-BOOTSTRAP_SHA256=e9cd1637be853e105f8b09125b4b19fbce385696465d782cbca8bb80e1df8f0d
+BOOTSTRAP_SHA256=d792848db26f1602f0a5cf2cd9279d9a652d32ab450d891ce616c9ca67e359d0
 
 WORK=${WORK:-$PWD/work}
 mkdir -p "$WORK" dist
@@ -98,7 +98,7 @@ rm -rf "$WORK/graaljs/graal-js/src/com.leekwars.truffle.instrument"
 cp -r "$PWD/src/com.leekwars.truffle.instrument" "$WORK/graaljs/graal-js/src/"
 
 ### 3. JDKs
-step "JDK de build ($JDK_ID) + bootstrap GraalVM (graal-25.1.3 stable)"
+step "JDK de build ($JDK_ID) + bootstrap GraalVM ($GRAAL_VERSION stable)"
 if [ ! -d "$WORK/jdks" ] || ! ls -d "$WORK"/jdks/labsjdk-* >/dev/null; then
     bash "$WORK/mx/mx" fetch-jdk --jdk-id "$JDK_ID" \
         --configuration "$WORK/graal/common.json" --to "$WORK/jdks"

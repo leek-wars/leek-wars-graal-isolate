@@ -1,8 +1,8 @@
 diff --git a/graalpython/com.oracle.graal.python.pegparser/src/com/oracle/graal/python/pegparser/AbstractParser.java b/graalpython/com.oracle.graal.python.pegparser/src/com/oracle/graal/python/pegparser/AbstractParser.java
-index 75798b7..48d1e4d 100644
+index 3f2f7c4..593ce2b 100644
 --- a/graalpython/com.oracle.graal.python.pegparser/src/com/oracle/graal/python/pegparser/AbstractParser.java
 +++ b/graalpython/com.oracle.graal.python.pegparser/src/com/oracle/graal/python/pegparser/AbstractParser.java
-@@ -492,6 +492,10 @@ public abstract class AbstractParser {
+@@ -501,6 +501,10 @@ public abstract class AbstractParser {
              }
              if (overunder) {
                  // overflow
@@ -13,7 +13,7 @@ index 75798b7..48d1e4d 100644
                  BigInteger bigResult = BigInteger.valueOf(result);
                  BigInteger bigBase = BigInteger.valueOf(base);
                  while (i < number.length()) {
-@@ -506,6 +510,24 @@ public abstract class AbstractParser {
+@@ -515,6 +519,24 @@ public abstract class AbstractParser {
          return factory.createConstant(ConstantValue.ofLong(result), t.sourceRange);
      }
  
@@ -38,19 +38,62 @@ index 75798b7..48d1e4d 100644
      private static int digitValue(char ch) {
          if (ch >= '0' && ch <= '9') {
              return ch - '0';
+diff --git a/graalpython/com.oracle.graal.python.pegparser/src/com/oracle/graal/python/pegparser/sst/ExprTy.java b/graalpython/com.oracle.graal.python.pegparser/src/com/oracle/graal/python/pegparser/sst/ExprTy.java
+index 6e3e377..cb9ef51 100644
+--- a/graalpython/com.oracle.graal.python.pegparser/src/com/oracle/graal/python/pegparser/sst/ExprTy.java
++++ b/graalpython/com.oracle.graal.python.pegparser/src/com/oracle/graal/python/pegparser/sst/ExprTy.java
+@@ -49,6 +49,16 @@ import com.oracle.graal.python.pegparser.tokenizer.SourceRange;
+ 
+ public abstract class ExprTy extends SSTNode {
+ 
++    /**
++     * Leek Wars: operations of this node, set by AstOptimizer on a node that replaces others: folding does not
++     * change what the player pays. 0: a node of the source, one operation.
++     */
++    public int lwOperations;
++
++    public final int lwCost() {
++        return lwOperations == 0 ? 1 : lwOperations;
++    }
++
+     ExprTy(SourceRange sourceRange) {
+         super(sourceRange);
+     }
+diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/Python3Core.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/Python3Core.java
+index b9957f1..a693eb5 100644
+--- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/Python3Core.java
++++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/Python3Core.java
+@@ -78,7 +78,6 @@ import com.oracle.graal.python.builtins.modules.CodecsModuleBuiltins;
+ import com.oracle.graal.python.builtins.modules.CodecsTruffleModuleBuiltins;
+ import com.oracle.graal.python.builtins.modules.CollectionsModuleBuiltins;
+ import com.oracle.graal.python.builtins.modules.ContextvarsModuleBuiltins;
+-import com.oracle.graal.python.builtins.modules.DecimalModuleBuiltins;
+ import com.oracle.graal.python.builtins.modules.ErrnoModuleBuiltins;
+ import com.oracle.graal.python.builtins.modules.FaulthandlerModuleBuiltins;
+ import com.oracle.graal.python.builtins.modules.FcntlModuleBuiltins;
+@@ -768,7 +767,8 @@ public abstract class Python3Core {
+                         new ContextvarsModuleBuiltins(),
+ 
+                         // _decimal
+-                        new DecimalModuleBuiltins(),
++                        // Leek Wars : pas de module _decimal. Ses calculs sur BigInteger ne sont ni comptes, ni bornes, ni
++                        // interruptibles (Decimal('1e50000000') + 1 : 14 s) ; decimal retombe sur _pydecimal.
+                         new DecimalBuiltins(),
+                         new DecimalContextBuiltins(),
+                         new DecimalContextManagerBuiltins(),
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/BuiltinFunctions.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/BuiltinFunctions.java
-index 6c287f8..014067d 100644
+index 684e2fb..4788eda 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/BuiltinFunctions.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/BuiltinFunctions.java
-@@ -278,6 +278,7 @@ import com.oracle.graal.python.util.CharsetMapping;
+@@ -281,6 +281,7 @@ import com.oracle.graal.python.runtime.sequence.storage.SequenceStorage;
+ import com.oracle.graal.python.util.CharsetMapping;
  import com.oracle.graal.python.util.OverflowException;
  import com.oracle.graal.python.util.PythonUtils;
- import com.oracle.graal.python.util.Supplier;
 +import com.oracle.truffle.api.TruffleSafepoint;
  import com.oracle.truffle.api.CallTarget;
  import com.oracle.truffle.api.CompilerAsserts;
  import com.oracle.truffle.api.CompilerDirectives;
-@@ -1898,7 +1899,10 @@ public final class BuiltinFunctions extends PythonBuiltins {
+@@ -1900,7 +1901,10 @@ public final class BuiltinFunctions extends PythonBuiltins {
                              @Shared @Cached PyNumberAddNode addNode,
                              @Shared @Cached InlinedConditionProfile resultFitsInInt) {
                  long longResult = start;
@@ -61,7 +104,7 @@ index 6c287f8..014067d 100644
                      long next = iterator.next();
                      try {
                          longResult = PythonUtils.addExact(longResult, next);
-@@ -1906,6 +1910,8 @@ public final class BuiltinFunctions extends PythonBuiltins {
+@@ -1908,6 +1912,8 @@ public final class BuiltinFunctions extends PythonBuiltins {
                          overflowProfile.enter(inliningTarget);
                          Object objectResult = addNode.execute(frame, longResult, next);
                          while (loopProfileGeneric.profile(inliningTarget, iterator.hasNext())) {
@@ -70,7 +113,7 @@ index 6c287f8..014067d 100644
                              objectResult = addNode.execute(frame, objectResult, iterator.next());
                          }
                          return objectResult;
-@@ -1922,7 +1928,10 @@ public final class BuiltinFunctions extends PythonBuiltins {
+@@ -1924,7 +1930,10 @@ public final class BuiltinFunctions extends PythonBuiltins {
                              @Shared @Cached PyNumberAddNode addNode,
                              @Shared @Cached InlinedConditionProfile resultFitsInInt) {
                  long longResult = start;
@@ -81,7 +124,7 @@ index 6c287f8..014067d 100644
                      long next = iterator.next();
                      try {
                          longResult = PythonUtils.addExact(longResult, next);
-@@ -1930,6 +1939,8 @@ public final class BuiltinFunctions extends PythonBuiltins {
+@@ -1932,6 +1941,8 @@ public final class BuiltinFunctions extends PythonBuiltins {
                          overflowProfile.enter(inliningTarget);
                          Object objectResult = addNode.execute(frame, longResult, next);
                          while (loopProfileGeneric.profile(inliningTarget, iterator.hasNext())) {
@@ -90,7 +133,7 @@ index 6c287f8..014067d 100644
                              objectResult = addNode.execute(frame, objectResult, iterator.next());
                          }
                          return objectResult;
-@@ -1949,7 +1960,10 @@ public final class BuiltinFunctions extends PythonBuiltins {
+@@ -1951,7 +1962,10 @@ public final class BuiltinFunctions extends PythonBuiltins {
                      return start;
                  }
                  double result = startIsDouble.profile(inliningTarget, start instanceof Double) ? (double) start : (int) start;
@@ -102,10 +145,10 @@ index 6c287f8..014067d 100644
                  }
                  return result;
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/GraalPythonModuleBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/GraalPythonModuleBuiltins.java
-index 81bb52d..b1d3f01 100644
+index 0eab54c..4d1b3fb 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/GraalPythonModuleBuiltins.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/GraalPythonModuleBuiltins.java
-@@ -75,6 +75,7 @@ import static com.oracle.graal.python.util.PythonUtils.TS_ENCODING;
+@@ -74,6 +74,7 @@ import static com.oracle.graal.python.util.PythonUtils.TS_ENCODING;
  import static com.oracle.graal.python.util.PythonUtils.toTruffleStringUncached;
  import static com.oracle.graal.python.util.PythonUtils.tsLiteral;
  
@@ -113,7 +156,7 @@ index 81bb52d..b1d3f01 100644
  import java.io.IOException;
  import java.io.InputStreamReader;
  import java.io.PrintWriter;
-@@ -975,13 +976,54 @@ public final class GraalPythonModuleBuiltins extends PythonBuiltins {
+@@ -1002,13 +1003,54 @@ public final class GraalPythonModuleBuiltins extends PythonBuiltins {
          }
      }
  
@@ -173,10 +216,10 @@ index 81bb52d..b1d3f01 100644
      }
  
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/MarshalModuleBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/MarshalModuleBuiltins.java
-index bde7a6a..79a8233 100644
+index 31b8812..cd19cf2 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/MarshalModuleBuiltins.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/MarshalModuleBuiltins.java
-@@ -466,6 +466,21 @@ public final class MarshalModuleBuiltins extends PythonBuiltins {
+@@ -477,6 +477,21 @@ public final class MarshalModuleBuiltins extends PythonBuiltins {
          }
  
          private final PythonLanguage language;
@@ -198,50 +241,42 @@ index bde7a6a..79a8233 100644
          final HashMap<Object, Integer> refMap;
          final ArrayList<Object> refList;
          final ByteArrayOutputStream outData;
-@@ -1359,6 +1374,7 @@ public final class MarshalModuleBuiltins extends PythonBuiltins {
-         }
- 
-         private BytecodeCodeUnit readBytecodeCodeUnit() {
-+            lwCheckCode();
-             if (PythonOptions.ENABLE_BYTECODE_DSL_INTERPRETER) {
-                 throw new MarshalError(ValueError,
-                                 PythonUtils.tsLiteral(
-@@ -1407,6 +1423,7 @@ public final class MarshalModuleBuiltins extends PythonBuiltins {
+@@ -1402,6 +1417,7 @@ public final class MarshalModuleBuiltins extends PythonBuiltins {
          }
  
          private BytecodeDSLCodeUnit readBytecodeDSLCodeUnit() {
 +            lwCheckCode();
-             if (!PythonOptions.ENABLE_BYTECODE_DSL_INTERPRETER) {
-                 throw new MarshalError(ValueError,
-                                 PythonUtils.tsLiteral(
-@@ -1445,6 +1462,7 @@ public final class MarshalModuleBuiltins extends PythonBuiltins {
+             int bytecodeSize = readSize();
+             int bytecodeOffset = -1;
+             if (in instanceof ByteBufferDataInput bufferIn) {
+@@ -1430,6 +1446,7 @@ public final class MarshalModuleBuiltins extends PythonBuiltins {
              int maxProfileCEventStackSize = readInt();
  
              BytecodeSupplier provider = new BytecodeSupplier(serialized, bytecodeFile, sourceReference, bytecodeOffset, bytecodeSize, cacheKey);
 +            provider.lwTrusted = lwTrusted;
-             return new BytecodeDSLCodeUnit(name, qualname, argCount, kwOnlyArgCount, positionalOnlyArgCount, flags, names, varnames, cellvars, freevars, cell2arg, constants,
+             return new BytecodeDSLCodeUnit(name, qualname, argCount, kwOnlyArgCount, positionalOnlyArgCount, flags, names, varnames, cellvars, freevars, constants,
                              startLine, startColumn, endLine, endColumn, classcellIndex, selfIndex, yieldFromGeneratorIndex, instrumentationDataIndex, maxProfileCEventStackSize, provider);
          }
-@@ -1572,8 +1590,18 @@ public final class MarshalModuleBuiltins extends PythonBuiltins {
+@@ -1511,8 +1528,18 @@ public final class MarshalModuleBuiltins extends PythonBuiltins {
  
      @TruffleBoundary
-     public static CodeUnit deserializeCodeUnit(Node node, PythonLanguage language, byte[] bytes) {
+     public static BytecodeDSLCodeUnit deserializeCodeUnit(Node node, PythonLanguage language, byte[] bytes) {
 +        return deserializeCodeUnit(node, language, bytes, false);
 +    }
 +
 +    /** Leek Wars : code d'un module gele de l'image, accepte pendant un tour compte (cf Marshal.lwTrusted). */
-+    public static CodeUnit deserializeFrozenCodeUnit(byte[] bytes) {
++    public static BytecodeDSLCodeUnit deserializeFrozenCodeUnit(byte[] bytes) {
 +        return deserializeCodeUnit(null, null, bytes, true);
 +    }
 +
-+    private static CodeUnit deserializeCodeUnit(Node node, PythonLanguage language, byte[] bytes, boolean lwTrusted) {
++    private static BytecodeDSLCodeUnit deserializeCodeUnit(Node node, PythonLanguage language, byte[] bytes, boolean lwTrusted) {
          try {
              Marshal marshal = new Marshal(language, bytes, bytes.length, 0);
 +            marshal.lwTrusted = lwTrusted;
              return marshal.readCodeUnit();
          } catch (Marshal.MarshalError me) {
              throw PRaiseNode.raiseStatic(node, me.type, me.message, me.arguments);
-@@ -1610,6 +1638,8 @@ public final class MarshalModuleBuiltins extends PythonBuiltins {
+@@ -1549,6 +1576,8 @@ public final class MarshalModuleBuiltins extends PythonBuiltins {
  
      public static class BytecodeSupplier extends BytecodeDSLCodeUnit.BytecodeSupplier {
          private byte[] serialized;
@@ -250,7 +285,7 @@ index bde7a6a..79a8233 100644
          // Original file for reparsing
          private final TruffleFile bytecodeFile;
          private final SourceReference sourceReference;
-@@ -1640,6 +1670,7 @@ public final class MarshalModuleBuiltins extends PythonBuiltins {
+@@ -1579,6 +1608,7 @@ public final class MarshalModuleBuiltins extends PythonBuiltins {
                                   */
                                  (deserializerContext, buffer) -> {
                                      Marshal marshal = new Marshal(language, buffer, bytecodeFile, bytecodeOffset);
@@ -259,7 +294,7 @@ index bde7a6a..79a8233 100644
                                      marshal.cacheKey = cacheKey;
                                      return marshal.readObject();
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/MathModuleBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/MathModuleBuiltins.java
-index b56a70e..7ec3d08 100644
+index 029f6ac..d13396b 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/MathModuleBuiltins.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/MathModuleBuiltins.java
 @@ -47,6 +47,7 @@ import com.oracle.graal.python.builtins.objects.cext.PythonAbstractNativeObject;
@@ -270,7 +305,7 @@ index b56a70e..7ec3d08 100644
  import com.oracle.graal.python.builtins.objects.ints.PInt;
  import com.oracle.graal.python.builtins.objects.tuple.PTuple;
  import com.oracle.graal.python.builtins.objects.type.TpSlots;
-@@ -347,6 +348,13 @@ public final class MathModuleBuiltins extends PythonBuiltins {
+@@ -375,6 +376,13 @@ public final class MathModuleBuiltins extends PythonBuiltins {
                          20922789888000L, 355687428096000L, 6402373705728000L,
                          121645100408832000L, 2432902008176640000L};
  
@@ -284,7 +319,7 @@ index b56a70e..7ec3d08 100644
          @TruffleBoundary
          private static BigInteger factorialPart(long start, long n) {
              long i;
-@@ -375,7 +383,7 @@ public final class MathModuleBuiltins extends PythonBuiltins {
+@@ -403,7 +411,7 @@ public final class MathModuleBuiltins extends PythonBuiltins {
          @Specialization(guards = {"value >= SMALL_FACTORIALS.length"})
          static PInt factorialInt(int value,
                          @Bind PythonLanguage language) {
@@ -293,7 +328,7 @@ index b56a70e..7ec3d08 100644
          }
  
          @Specialization(guards = {"value < 0"})
-@@ -392,7 +400,7 @@ public final class MathModuleBuiltins extends PythonBuiltins {
+@@ -420,7 +428,7 @@ public final class MathModuleBuiltins extends PythonBuiltins {
          @Specialization(guards = {"value >= SMALL_FACTORIALS.length"})
          static PInt factorialLong(long value,
                          @Bind PythonLanguage language) {
@@ -302,7 +337,7 @@ index b56a70e..7ec3d08 100644
          }
  
          @Fallback
-@@ -445,6 +453,8 @@ public final class MathModuleBuiltins extends PythonBuiltins {
+@@ -473,6 +481,8 @@ public final class MathModuleBuiltins extends PythonBuiltins {
                  result = result.multiply(factor);
                  i = i.add(BigInteger.ONE);
                  result = result.divide(i);
@@ -311,7 +346,7 @@ index b56a70e..7ec3d08 100644
              }
              return result;
          }
-@@ -516,6 +526,7 @@ public final class MathModuleBuiltins extends PythonBuiltins {
+@@ -544,6 +554,7 @@ public final class MathModuleBuiltins extends PythonBuiltins {
                  factor = factor.subtract(BigInteger.ONE);
                  result = result.multiply(factor);
                  i = i.add(BigInteger.ONE);
@@ -320,7 +355,7 @@ index b56a70e..7ec3d08 100644
              return result;
          }
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/TimeModuleBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/TimeModuleBuiltins.java
-index a09bafc..33a399a 100644
+index 633d7fd..cbf9ca9 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/TimeModuleBuiltins.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/TimeModuleBuiltins.java
 @@ -51,6 +51,7 @@ import java.util.GregorianCalendar;
@@ -331,7 +366,7 @@ index a09bafc..33a399a 100644
  import com.oracle.graal.python.PythonLanguage;
  import com.oracle.graal.python.annotations.ArgumentClinic;
  import com.oracle.graal.python.annotations.Builtin;
-@@ -97,7 +98,6 @@ import com.oracle.graal.python.runtime.object.PFactory;
+@@ -100,7 +101,6 @@ import com.oracle.graal.python.runtime.sequence.storage.SequenceStorage;
  import com.oracle.graal.python.util.PythonUtils;
  import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
  import com.oracle.truffle.api.TruffleOptions;
@@ -339,7 +374,7 @@ index a09bafc..33a399a 100644
  import com.oracle.truffle.api.dsl.Bind;
  import com.oracle.truffle.api.dsl.Cached;
  import com.oracle.truffle.api.dsl.Cached.Exclusive;
-@@ -118,7 +118,6 @@ import com.oracle.truffle.api.strings.TruffleString.ToJavaStringNode;
+@@ -122,7 +122,6 @@ import com.oracle.truffle.api.strings.TruffleString.ToJavaStringNode;
  
  @CoreFunctions(defineModule = "time")
  public final class TimeModuleBuiltins extends PythonBuiltins {
@@ -347,7 +382,7 @@ index a09bafc..33a399a 100644
      private static final String CTIME_FORMAT = "%s %s %2d %02d:%02d:%02d %d";
      private static final ZoneId GMT = ZoneId.of("GMT");
      private static final TruffleString T_TZ = tsLiteral("TZ");
-@@ -573,33 +572,12 @@ public final class TimeModuleBuiltins extends PythonBuiltins {
+@@ -561,33 +560,12 @@ public final class TimeModuleBuiltins extends PythonBuiltins {
  
          @TruffleBoundary
          private static void doSleep(Node node, long seconds, long deadline) {
@@ -384,11 +419,11 @@ index a09bafc..33a399a 100644
  
          @TruffleBoundary
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/WeakRefModuleBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/WeakRefModuleBuiltins.java
-index c43a90a..a72baa4 100644
+index 1b432d0..1c90cee 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/WeakRefModuleBuiltins.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/WeakRefModuleBuiltins.java
-@@ -69,12 +69,14 @@ import com.oracle.graal.python.builtins.objects.type.TypeFlags;
- import com.oracle.graal.python.builtins.objects.type.TypeNodes;
+@@ -66,12 +66,14 @@ import com.oracle.graal.python.builtins.objects.referencetype.PReferenceType.Wea
+ import com.oracle.graal.python.builtins.objects.type.PythonBuiltinClass;
  import com.oracle.graal.python.nodes.HiddenAttr;
  import com.oracle.graal.python.nodes.WriteUnraisableNode;
 +import com.oracle.graal.python.nodes.call.CallNode;
@@ -402,7 +437,7 @@ index c43a90a..a72baa4 100644
  import com.oracle.truffle.api.dsl.Bind;
  import com.oracle.truffle.api.dsl.Cached;
  import com.oracle.truffle.api.dsl.Fallback;
-@@ -153,6 +155,12 @@ public final class WeakRefModuleBuiltins extends PythonBuiltins {
+@@ -150,6 +152,12 @@ public final class WeakRefModuleBuiltins extends PythonBuiltins {
  
          @Override
          public Object callable() {
@@ -415,7 +450,7 @@ index c43a90a..a72baa4 100644
              return references[index].getCallback();
          }
  
-@@ -172,7 +180,29 @@ public final class WeakRefModuleBuiltins extends PythonBuiltins {
+@@ -169,7 +177,29 @@ public final class WeakRefModuleBuiltins extends PythonBuiltins {
              /*
               * see 'weakrefobject.c:handle_callback'
               */
@@ -446,7 +481,7 @@ index c43a90a..a72baa4 100644
          }
      }
  
-@@ -218,10 +248,15 @@ public final class WeakRefModuleBuiltins extends PythonBuiltins {
+@@ -212,10 +242,15 @@ public final class WeakRefModuleBuiltins extends PythonBuiltins {
                  }
                  reference = weakRefQueue.poll();
              } while (reference != null);
@@ -465,63 +500,11 @@ index c43a90a..a72baa4 100644
          });
      }
  
-diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/multiprocessing/PGraalPySemLock.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/multiprocessing/PGraalPySemLock.java
-index f17cebb..39234e8 100644
---- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/multiprocessing/PGraalPySemLock.java
-+++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/multiprocessing/PGraalPySemLock.java
-@@ -41,13 +41,10 @@
- package com.oracle.graal.python.builtins.modules.multiprocessing;
- 
- import java.util.concurrent.Semaphore;
--import java.util.concurrent.TimeUnit;
- 
- import com.oracle.graal.python.builtins.objects.thread.AbstractPythonLock;
- import com.oracle.graal.python.builtins.objects.thread.PThread;
- import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
--import com.oracle.truffle.api.TruffleSafepoint;
--import com.oracle.truffle.api.nodes.Node;
- import com.oracle.truffle.api.object.Shape;
- import com.oracle.truffle.api.strings.TruffleString;
- 
-@@ -80,33 +77,6 @@ public final class PGraalPySemLock extends AbstractPythonLock {
-         return ret;
-     }
- 
--    @Override
--    @TruffleBoundary
--    protected boolean acquireBlocking(Node node) {
--        boolean[] b = new boolean[1];
--        TruffleSafepoint.setBlockedThreadInterruptible(node, (s) -> {
--            s.acquire();
--            b[0] = true;
--        }, semaphore);
--        if (b[0]) {
--            lastThreadID = PThread.getThreadId(Thread.currentThread());
--            count++;
--        }
--        return b[0];
--    }
--
--    @Override
--    @TruffleBoundary
--    protected boolean acquireTimeout(Node node, long timeout) {
--        boolean[] b = new boolean[1];
--        TruffleSafepoint.setBlockedThreadInterruptible(node, (s) -> b[0] = s.tryAcquire(timeout, TimeUnit.MILLISECONDS), semaphore);
--        if (b[0]) {
--            lastThreadID = PThread.getThreadId(Thread.currentThread());
--            count++;
--        }
--        return b[0];
--    }
--
-     @Override
-     @TruffleBoundary
-     public void release() {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/array/ArrayBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/array/ArrayBuiltins.java
-index 27d5fc3..c2d42ac 100644
+index 14b2fc7..dab886c 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/array/ArrayBuiltins.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/array/ArrayBuiltins.java
-@@ -595,7 +595,7 @@ public final class ArrayBuiltins extends PythonBuiltins {
+@@ -592,7 +592,7 @@ public final class ArrayBuiltins extends PythonBuiltins {
                          @Bind Node inliningTarget,
                          @Cached PyObjectRichCompareBool eqNode,
                          @Cached ArrayNodes.GetValueNode getValueNode) {
@@ -530,16 +513,16 @@ index 27d5fc3..c2d42ac 100644
                  if (eqNode.execute(frame, inliningTarget, getValueNode.execute(inliningTarget, self, i), value, RichCmpOp.Py_EQ)) {
                      return true;
                  }
-@@ -1539,7 +1539,7 @@ public final class ArrayBuiltins extends PythonBuiltins {
+@@ -1569,7 +1569,7 @@ public final class ArrayBuiltins extends PythonBuiltins {
              if (stop < 0) {
                  stop += length;
              }
 -            for (int i = start; i < stop && i < length; i++) {
 +            for (int i = start; PythonContext.lwStep(null, i < stop && i < length); i++) {
                  if (eqNode.execute(frame, inliningTarget, getValueNode.execute(inliningTarget, self, i), value, RichCmpOp.Py_EQ)) {
+                     LoopNode.reportLoopCount(inliningTarget, i - start + 1);
                      return i;
-                 }
-@@ -1562,7 +1562,7 @@ public final class ArrayBuiltins extends PythonBuiltins {
+@@ -1594,7 +1594,7 @@ public final class ArrayBuiltins extends PythonBuiltins {
                          @Cached PyObjectRichCompareBool eqNode,
                          @Cached ArrayNodes.GetValueNode getValueNode) {
              int count = 0;
@@ -549,7 +532,7 @@ index 27d5fc3..c2d42ac 100644
                      count++;
                  }
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/bytes/BytesNodes.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/bytes/BytesNodes.java
-index e5b3ec6..e6f2780 100644
+index 23fcc2a..848c853 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/bytes/BytesNodes.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/bytes/BytesNodes.java
 @@ -107,6 +107,7 @@ import com.oracle.graal.python.runtime.object.PFactory;
@@ -560,7 +543,7 @@ index e5b3ec6..e6f2780 100644
  import com.oracle.graal.python.util.PythonUtils;
  import com.oracle.truffle.api.CompilerDirectives;
  import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
-@@ -364,7 +365,7 @@ public abstract class BytesNodes {
+@@ -337,7 +338,7 @@ public abstract class BytesNodes {
              if (start >= len1) {
                  return -1;
              }
@@ -569,7 +552,7 @@ index e5b3ec6..e6f2780 100644
          }
  
          public static int find(byte[] haystack, int len1, byte[] needle, int start, int end, boolean reverse) {
-@@ -381,10 +382,22 @@ public abstract class BytesNodes {
+@@ -354,10 +355,22 @@ public abstract class BytesNodes {
                  return -1;
              }
              if (len2 == 1) {
@@ -594,24 +577,11 @@ index e5b3ec6..e6f2780 100644
          }
  
          private static int isEqual(int i, byte[] haystack, byte[] needle, int len2) {
-diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/code/PCode.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/code/PCode.java
-index 084f871..ee6ef2c 100644
---- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/code/PCode.java
-+++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/code/PCode.java
-@@ -480,7 +480,7 @@ public final class PCode extends PythonBuiltinObject {
-     private PCode createCode(BytecodeDSLCodeUnit codeUnit) {
-         PBytecodeDSLRootNode outerRootNode = (PBytecodeDSLRootNode) getRootNodeForExtraction();
-         PythonLanguage language = outerRootNode.getLanguage();
--        PBytecodeDSLRootNode rN = language.createCachedRootNode(l -> codeUnit.createRootNode(l, outerRootNode.isInternal()), codeUnit);
-+        PBytecodeDSLRootNode rN = outerRootNode.getOrCreateChildRootNode(codeUnit);
-         return PFactory.createCode(language, rN, rN.getSignature(), codeUnit, getFilename());
-     }
- 
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/HashingStorageNodes.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/HashingStorageNodes.java
-index 564d8a7..79c7299 100644
+index 6a4992c..dc083a1 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/HashingStorageNodes.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/HashingStorageNodes.java
-@@ -74,6 +74,7 @@ import com.oracle.graal.python.nodes.attributes.ReadAttributeFromPythonObjectNod
+@@ -76,6 +76,7 @@ import com.oracle.graal.python.nodes.attributes.ReadAttributeFromPythonObjectNod
  import com.oracle.graal.python.nodes.interop.PForeignToPTypeNode;
  import com.oracle.graal.python.nodes.object.IsForeignObjectNode;
  import com.oracle.graal.python.nodes.util.CastBuiltinStringToTruffleStringNode;
@@ -619,7 +589,7 @@ index 564d8a7..79c7299 100644
  import com.oracle.truffle.api.CompilerAsserts;
  import com.oracle.truffle.api.CompilerDirectives;
  import com.oracle.truffle.api.CompilerDirectives.ValueType;
-@@ -1338,6 +1339,7 @@ public class HashingStorageNodes {
+@@ -1352,6 +1353,7 @@ public class HashingStorageNodes {
                          @Cached InlinedLoopConditionProfile loopProfile) {
              int loopCount = 0;
              Object accumulator = accumulatorIn;
@@ -627,7 +597,7 @@ index 564d8a7..79c7299 100644
              try {
                  HashingStorageIterator aIter = getIter.execute(inliningTarget, storage);
                  while (loopProfile.profile(inliningTarget, iterNext.execute(inliningTarget, storage, aIter))) {
-@@ -1345,6 +1347,8 @@ public class HashingStorageNodes {
+@@ -1359,6 +1361,8 @@ public class HashingStorageNodes {
                          loopCount++;
                      }
                      accumulator = callback.execute(frame, callbackInliningTarget, storage, aIter, accumulator);
@@ -637,10 +607,10 @@ index 564d8a7..79c7299 100644
              } finally {
                  if (loopCount != 0) {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/SequenceStorageNodes.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/SequenceStorageNodes.java
-index a9c404d..d4fda32 100644
+index e5f6c45..0e0145b 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/SequenceStorageNodes.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/SequenceStorageNodes.java
-@@ -1903,7 +1903,7 @@ public abstract class SequenceStorageNodes {
+@@ -1943,7 +1943,7 @@ public abstract class SequenceStorageNodes {
              }
              // intentionally imprecise loop profile to avoid its overhead...
              loopProfile.profileCounted(inliningTarget, Math.min(llen, rlen));
@@ -649,7 +619,7 @@ index a9c404d..d4fda32 100644
                  int litem = PInt.intValue(left.getBoolItemNormalized(i));
                  int ritem = PInt.intValue(right.getBoolItemNormalized(i));
                  if (litem != ritem) {
-@@ -1926,7 +1926,7 @@ public abstract class SequenceStorageNodes {
+@@ -1966,7 +1966,7 @@ public abstract class SequenceStorageNodes {
              }
              // intentionally imprecise loop profile to avoid its overhead...
              loopProfile.profileCounted(inliningTarget, Math.min(llen, rlen));
@@ -658,7 +628,7 @@ index a9c404d..d4fda32 100644
                  byte litem = left.getByteItemNormalized(i);
                  byte ritem = right.getByteItemNormalized(i);
                  if (litem != ritem) {
-@@ -1948,7 +1948,7 @@ public abstract class SequenceStorageNodes {
+@@ -1988,7 +1988,7 @@ public abstract class SequenceStorageNodes {
              }
              // intentionally imprecise loop profile to avoid its overhead...
              loopProfile.profileCounted(inliningTarget, Math.min(llen, rlen));
@@ -667,7 +637,7 @@ index a9c404d..d4fda32 100644
                  int litem = left.getIntItemNormalized(i);
                  int ritem = right.getIntItemNormalized(i);
                  if (litem != ritem) {
-@@ -1971,7 +1971,7 @@ public abstract class SequenceStorageNodes {
+@@ -2011,7 +2011,7 @@ public abstract class SequenceStorageNodes {
              }
              // intentionally imprecise loop profile to avoid its overhead...
              loopProfile.profileCounted(inliningTarget, Math.min(llen, rlen));
@@ -676,7 +646,7 @@ index a9c404d..d4fda32 100644
                  long litem = left.getLongItemNormalized(i);
                  long ritem = right.getLongItemNormalized(i);
                  if (litem != ritem) {
-@@ -1994,7 +1994,7 @@ public abstract class SequenceStorageNodes {
+@@ -2034,7 +2034,7 @@ public abstract class SequenceStorageNodes {
              }
              // intentionally imprecise loop profile to avoid its overhead...
              loopProfile.profileCounted(inliningTarget, Math.min(llen, rlen));
@@ -685,7 +655,7 @@ index a9c404d..d4fda32 100644
                  double litem = left.getDoubleItemNormalized(i);
                  double ritem = right.getDoubleItemNormalized(i);
                  if (!PFloat.areIdentical(litem, ritem)) {
-@@ -2024,7 +2024,7 @@ public abstract class SequenceStorageNodes {
+@@ -2064,7 +2064,7 @@ public abstract class SequenceStorageNodes {
              }
              // intentionally imprecise loop profile to avoid its overhead...
              loopProfile.profileCounted(inliningTarget, Math.min(left.length(), right.length()));
@@ -694,7 +664,7 @@ index a9c404d..d4fda32 100644
                  Object leftItem = getLeftItemNode.execute(inliningTarget, left, i);
                  Object rightItem = getRightItemNode.execute(inliningTarget, right, i);
                  if (!eqNode.execute(frame, inliningTarget, leftItem, rightItem, RichCmpOp.Py_EQ)) {
-@@ -2693,34 +2693,34 @@ public abstract class SequenceStorageNodes {
+@@ -2741,40 +2741,40 @@ public abstract class SequenceStorageNodes {
  
          @Specialization
          public static int doByteStorage(ByteSequenceStorage s, int item) {
@@ -709,21 +679,27 @@ index a9c404d..d4fda32 100644
          }
  
          @Specialization
-         public static int doIntStorage(IntSequenceStorage s, int item) {
--            return s.indexOfInt(item);
-+            return lwVisited(s, s.indexOfInt(item));
+         public static int doIntStorage(Node inliningTarget, IntSequenceStorage s, int item) {
+             int index = s.indexOfInt(item);
+             LoopNode.reportLoopCount(inliningTarget, index < 0 ? s.length() : index + 1);
+-            return index;
++            return lwVisited(s, index);
          }
  
          @Specialization
-         public static int doLongStorage(LongSequenceStorage s, long item) {
--            return s.indexOfLong(item);
-+            return lwVisited(s, s.indexOfLong(item));
+         public static int doLongStorage(Node inliningTarget, LongSequenceStorage s, long item) {
+             int index = s.indexOfLong(item);
+             LoopNode.reportLoopCount(inliningTarget, index < 0 ? s.length() : index + 1);
+-            return index;
++            return lwVisited(s, index);
          }
  
          @Specialization
-         public static int doDoubleStorage(DoubleSequenceStorage s, double item) {
--            return s.indexOfDouble(item);
-+            return lwVisited(s, s.indexOfDouble(item));
+         public static int doDoubleStorage(Node inliningTarget, DoubleSequenceStorage s, double item) {
+             int index = s.indexOfDouble(item);
+             LoopNode.reportLoopCount(inliningTarget, index < 0 ? s.length() : index + 1);
+-            return index;
++            return lwVisited(s, index);
          }
  
          @Specialization
@@ -735,7 +711,7 @@ index a9c404d..d4fda32 100644
                  Object seqItem = getItemNode.execute(inliningTarget, self, i);
                  if (eqNode.execute(frame, inliningTarget, seqItem, item, RichCmpOp.Py_EQ)) {
                      return i;
-@@ -2728,6 +2728,12 @@ public abstract class SequenceStorageNodes {
+@@ -2782,6 +2782,12 @@ public abstract class SequenceStorageNodes {
              }
              return -1;
          }
@@ -748,7 +724,7 @@ index a9c404d..d4fda32 100644
      }
  
      /**
-@@ -3771,7 +3777,7 @@ public abstract class SequenceStorageNodes {
+@@ -3834,7 +3840,7 @@ public abstract class SequenceStorageNodes {
  
          @Specialization
          int doBoolean(BoolSequenceStorage s, boolean item, int start, int end) {
@@ -757,7 +733,7 @@ index a9c404d..d4fda32 100644
                  if (s.getBoolItemNormalized(i) == item) {
                      return i;
                  }
-@@ -3781,7 +3787,7 @@ public abstract class SequenceStorageNodes {
+@@ -3844,7 +3850,7 @@ public abstract class SequenceStorageNodes {
  
          @Specialization
          int doInt(IntSequenceStorage s, int item, int start, int end) {
@@ -766,7 +742,7 @@ index a9c404d..d4fda32 100644
                  if (s.getIntItemNormalized(i) == item) {
                      return i;
                  }
-@@ -3791,7 +3797,7 @@ public abstract class SequenceStorageNodes {
+@@ -3854,7 +3860,7 @@ public abstract class SequenceStorageNodes {
  
          @Specialization
          int doByte(ByteSequenceStorage s, int item, int start, int end) {
@@ -775,7 +751,7 @@ index a9c404d..d4fda32 100644
                  if (s.getIntItemNormalized(i) == item) {
                      return i;
                  }
-@@ -3801,7 +3807,7 @@ public abstract class SequenceStorageNodes {
+@@ -3864,7 +3870,7 @@ public abstract class SequenceStorageNodes {
  
          @Specialization
          int doLong(LongSequenceStorage s, long item, int start, int end) {
@@ -784,7 +760,7 @@ index a9c404d..d4fda32 100644
                  if (s.getLongItemNormalized(i) == item) {
                      return i;
                  }
-@@ -3811,7 +3817,7 @@ public abstract class SequenceStorageNodes {
+@@ -3874,7 +3880,7 @@ public abstract class SequenceStorageNodes {
  
          @Specialization
          int doDouble(DoubleSequenceStorage s, double item, int start, int end) {
@@ -793,7 +769,7 @@ index a9c404d..d4fda32 100644
                  if (java.lang.Double.compare(s.getDoubleItemNormalized(i), item) == 0) {
                      return i;
                  }
-@@ -3823,7 +3829,7 @@ public abstract class SequenceStorageNodes {
+@@ -3886,7 +3892,7 @@ public abstract class SequenceStorageNodes {
          static int doGeneric(VirtualFrame frame, Node inliningTarget, SequenceStorage s, Object item, int start, int end,
                          @Cached GetItemScalarNode getItemNode,
                          @Cached PyObjectRichCompareBool eqNode) {
@@ -802,19 +778,46 @@ index a9c404d..d4fda32 100644
                  Object seqItem = getItemNode.execute(inliningTarget, s, i);
                  if (eqNode.execute(frame, inliningTarget, seqItem, item, RichCmpOp.Py_EQ)) {
                      return i;
+diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/decimal/DecimalContextUtils.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/decimal/DecimalContextUtils.java
+index e4b1e5c..1e261df 100644
+--- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/decimal/DecimalContextUtils.java
++++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/decimal/DecimalContextUtils.java
+@@ -49,6 +49,8 @@ import static com.oracle.graal.python.util.PythonUtils.tsLiteral;
+ import java.util.ArrayList;
+ import java.util.List;
+ 
++import com.oracle.graal.python.util.PythonUtils;
++import com.oracle.graal.python.builtins.PythonBuiltinClassType;
+ import com.oracle.graal.python.PythonLanguage;
+ import com.oracle.graal.python.builtins.objects.PNone;
+ import com.oracle.graal.python.builtins.objects.common.HashingStorageNodes.HashingStorageLen;
+@@ -115,7 +117,12 @@ public final class DecimalContextUtils {
+     }
+ 
+     public static DecimalModuleState getState(Node node) {
+-        return PythonContext.get(node).getDecimalModuleState();
++        DecimalModuleState state = PythonContext.get(node).getDecimalModuleState();
++        if (state == null) {
++            // Leek Wars : module _decimal absent (cf Python3Core), type atteint par object.__subclasses__()
++            throw PRaiseNode.raiseStatic(node, PythonBuiltinClassType.TypeError, PythonUtils.tsLiteral("native decimal types are not available"));
++        }
++        return state;
+     }
+ 
+     public static int signalMask(Node node, PRaiseNode raiseNode, Object key) {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/deque/DequeBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/deque/DequeBuiltins.java
-index 936428c..47ab13f 100644
+index c5b498b..7427a84 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/deque/DequeBuiltins.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/deque/DequeBuiltins.java
-@@ -118,6 +118,7 @@ import com.oracle.graal.python.nodes.util.CannotCastException;
- import com.oracle.graal.python.nodes.util.CastToJavaIntExactNode;
+@@ -120,6 +120,7 @@ import com.oracle.graal.python.runtime.ExecutionContext.BoundaryCallContext;
+ import com.oracle.graal.python.runtime.IndirectCallData.BoundaryCallData;
  import com.oracle.graal.python.runtime.exception.PException;
  import com.oracle.graal.python.runtime.object.PFactory;
 +import com.oracle.graal.python.runtime.PythonContext;
  import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
  import com.oracle.truffle.api.dsl.Bind;
  import com.oracle.truffle.api.dsl.Cached;
-@@ -311,6 +312,7 @@ public final class DequeBuiltins extends PythonBuiltins {
+@@ -313,6 +314,7 @@ public final class DequeBuiltins extends PythonBuiltins {
              int startState = self.getState();
              Iterator<Object> iterator = self.getIteratorBoundary();
              Object item;
@@ -822,7 +825,7 @@ index 936428c..47ab13f 100644
              while ((item = PDeque.iteratorNextBoundary(iterator)) != null) {
                  if (richCompare.execute(frame, inliningTarget, item, value, RichCmpOp.Py_EQ)) {
                      n++;
-@@ -421,7 +423,7 @@ public final class DequeBuiltins extends PythonBuiltins {
+@@ -424,7 +426,7 @@ public final class DequeBuiltins extends PythonBuiltins {
                  normStart = normStop;
              }
              Iterator<Object> iterator = self.iterator();
@@ -831,7 +834,7 @@ index 936428c..47ab13f 100644
                  /*
                   * Note: A 'ConcurrentModificationException' should not be possible because we
                   * manually check for modifications during iteration.
-@@ -561,7 +563,7 @@ public final class DequeBuiltins extends PythonBuiltins {
+@@ -565,7 +567,7 @@ public final class DequeBuiltins extends PythonBuiltins {
                          @Cached PRaiseNode raiseNode) {
              // CPython captures the size before iteration
              int n = self.getSize();
@@ -840,7 +843,7 @@ index 936428c..47ab13f 100644
                  try {
                      boolean result = richcmpNode.execute(frame, inliningTarget, self.peekLeft(), value, RichCmpOp.Py_EQ);
                      if (n != self.getSize()) {
-@@ -806,6 +808,7 @@ public final class DequeBuiltins extends PythonBuiltins {
+@@ -811,6 +813,7 @@ public final class DequeBuiltins extends PythonBuiltins {
              Iterator<Object> iterator = self.getIteratorBoundary();
              Object item;
              while ((item = PDeque.iteratorNextBoundary(iterator)) != null) {
@@ -848,34 +851,11 @@ index 936428c..47ab13f 100644
                  if (compareBool.execute(frame, inliningTarget, item, value, RichCmpOp.Py_EQ)) {
                      return true;
                  }
-diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/dict/DictNodes.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/dict/DictNodes.java
-index be19c58..2c4ec74 100644
---- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/dict/DictNodes.java
-+++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/dict/DictNodes.java
-@@ -62,6 +62,7 @@ import com.oracle.graal.python.nodes.PNodeWithContext;
- import com.oracle.graal.python.nodes.PRaiseNode;
- import com.oracle.graal.python.nodes.object.BuiltinClassProfiles;
- import com.oracle.graal.python.nodes.object.IsForeignObjectNode;
-+import com.oracle.graal.python.runtime.PythonContext;
- import com.oracle.truffle.api.CompilerDirectives;
- import com.oracle.truffle.api.dsl.Bind;
- import com.oracle.truffle.api.dsl.Cached;
-@@ -172,8 +173,10 @@ public abstract class DictNodes {
-             int initialSize = otherLenNode.execute(inliningTarget, otherStorage);
-             HashingStorageIterator itOther = getOtherIter.execute(inliningTarget, otherStorage);
-             var newStorage = selfStorage;
-+            PythonContext context = PythonContext.get(inliningTarget);
-             while (iterNext.execute(inliningTarget, otherStorage, itOther)) {
-                 newStorage = transferItem.execute(frame, inliningTarget, otherStorage, itOther, newStorage);
-+                context.lwCharge(1); // Leek Wars : dict.update, cf HashingStorageForEach
-                 if (initialSize != otherLenNode.execute(inliningTarget, otherStorage)) {
-                     throw raiseNode.raise(inliningTarget, RuntimeError, ErrorMessages.MUTATED_DURING_UPDATE, "dict");
-                 }
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/ints/IntBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/ints/IntBuiltins.java
-index 477dfe3..39fe5f3 100644
+index 105c4df..ca8c2a7 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/ints/IntBuiltins.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/ints/IntBuiltins.java
-@@ -1398,6 +1398,7 @@ public final class IntBuiltins extends PythonBuiltins {
+@@ -1490,6 +1490,7 @@ public final class IntBuiltins extends PythonBuiltins {
                  } else {
                      bigModPos = bigMod;
                  }
@@ -883,7 +863,7 @@ index 477dfe3..39fe5f3 100644
                  try {
                      BigInteger pow = bigLeft.modPow(bigRight, bigModPos);
                      if (bigModPos != bigMod && !BigInteger.ZERO.equals(pow)) {
-@@ -1493,6 +1494,7 @@ public final class IntBuiltins extends PythonBuiltins {
+@@ -1585,6 +1586,7 @@ public final class IntBuiltins extends PythonBuiltins {
                  // exponent does not fit in an int, this is likely going to cause out-of-memory
                  throw PRaiseNode.raiseStatic(this, PythonErrorType.ArithmeticError, ErrorMessages.EXPONENT_TOO_LARGE);
              }
@@ -891,7 +871,7 @@ index 477dfe3..39fe5f3 100644
              return a.pow((int) b);
          }
  
-@@ -1897,6 +1899,7 @@ public final class IntBuiltins extends PythonBuiltins {
+@@ -1989,6 +1991,7 @@ public final class IntBuiltins extends PythonBuiltins {
  
          @TruffleBoundary
          static BigInteger op(BigInteger left, int right) throws OverflowException {
@@ -987,10 +967,10 @@ index 0000000..ff14fbf
 +    }
 +}
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/ints/PInt.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/ints/PInt.java
-index ca134fc..25e24be 100644
+index bca7223..f196502 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/ints/PInt.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/ints/PInt.java
-@@ -74,7 +74,7 @@ public final class PInt extends PythonBuiltinObject {
+@@ -65,7 +65,7 @@ public final class PInt extends PythonBuiltinObject {
      public PInt(Object clazz, Shape instanceShape, BigInteger value) {
          super(ensurePBCT(clazz), instanceShape);
          assert value != null;
@@ -1000,7 +980,7 @@ index ca134fc..25e24be 100644
  
      private static Object ensurePBCT(Object clazz) {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/list/ListBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/list/ListBuiltins.java
-index 2e45c04..30b4b4a 100644
+index ccc2edb..bf1e038 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/list/ListBuiltins.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/list/ListBuiltins.java
 @@ -192,6 +192,7 @@ public final class ListBuiltins extends PythonBuiltins {
@@ -1011,7 +991,7 @@ index 2e45c04..30b4b4a 100644
              if (length == 0) {
                  return T_EMPTY_BRACKETS;
              }
-@@ -534,7 +535,7 @@ public final class ListBuiltins extends PythonBuiltins {
+@@ -547,7 +548,7 @@ public final class ListBuiltins extends PythonBuiltins {
              SequenceStorage listStore = getStorageNode.execute(inliningTarget, list);
              int len = listStore.length();
              loopProfile.profileCounted(inliningTarget, len);
@@ -1020,7 +1000,7 @@ index 2e45c04..30b4b4a 100644
                  Object object = getItemNode.execute(listStore, i);
                  if (eqNode.execute(frame, inliningTarget, object, value, RichCmpOp.Py_EQ)) {
                      deleteNode.execute(frame, listStore, i);
-@@ -650,7 +651,7 @@ public final class ListBuiltins extends PythonBuiltins {
+@@ -663,7 +664,7 @@ public final class ListBuiltins extends PythonBuiltins {
              long count = 0;
              SequenceStorage s = getStorageNode.execute(inliningTarget, list);
              loopProfile.profileCounted(inliningTarget, s.length());
@@ -1029,7 +1009,7 @@ index 2e45c04..30b4b4a 100644
                  Object seqItem = getItemNode.execute(s, i);
                  if (eqNode.execute(frame, inliningTarget, seqItem, value, RichCmpOp.Py_EQ)) {
                      LoopNode.reportLoopCount(inliningTarget, i);
-@@ -712,6 +713,8 @@ public final class ListBuiltins extends PythonBuiltins {
+@@ -725,6 +726,8 @@ public final class ListBuiltins extends PythonBuiltins {
                          @Shared @Cached SortSequenceStorageNode sortSequenceStorageNode,
                          @Cached PRaiseNode raiseNode) {
              SequenceStorage storage = list.getSequenceStorage();
@@ -1039,10 +1019,10 @@ index 2e45c04..30b4b4a 100644
              list.setSequenceStorage(EmptySequenceStorage.INSTANCE);
              try {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/module/PythonFrozenModule.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/module/PythonFrozenModule.java
-index 3e0417d..8b00474 100644
+index 8e23cf4..ded56d6 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/module/PythonFrozenModule.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/module/PythonFrozenModule.java
-@@ -64,7 +64,7 @@ public final class PythonFrozenModule {
+@@ -63,7 +63,7 @@ public final class PythonFrozenModule {
              InputStream resourceAsStream = PythonFrozenModule.class.getResourceAsStream("Frozen" + symbol + "." + getSuffix());
              if (resourceAsStream != null) {
                  byte[] bytes = resourceAsStream.readAllBytes();
@@ -1051,6 +1031,18 @@ index 3e0417d..8b00474 100644
              }
          } catch (Exception e) {
              // Fail loudly on SVM. On JVM, just fall back to normal import silently
+diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/ordereddict/OrderedDictBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/ordereddict/OrderedDictBuiltins.java
+index 98eb90a..fee822d 100644
+--- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/ordereddict/OrderedDictBuiltins.java
++++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/ordereddict/OrderedDictBuiltins.java
+@@ -353,6 +353,7 @@ public class OrderedDictBuiltins extends PythonBuiltins {
+                         Object key = iteratorKey.execute(inliningTarget, storage, iterator);
+                         Object value = iteratorValue.execute(inliningTarget, storage, iterator);
+                         setItem.execute(frame, inliningTarget, self, key, value);
++                        PythonContext.lwChargeCurrent(1); // Leek Wars : cf HashingStorageForEach
+                         if (initialSize != lenNode.execute(inliningTarget, storage)) {
+                             throw raiseNode.raise(inliningTarget, RuntimeError, ErrorMessages.MUTATED_DURING_UPDATE, "dict");
+                         }
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/queue/SimpleQueueBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/queue/SimpleQueueBuiltins.java
 index bcc487c..84b9f49 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/queue/SimpleQueueBuiltins.java
@@ -1131,7 +1123,7 @@ index bcc487c..84b9f49 100644
              throw raiseNode.raise(inliningTarget, Empty);
          }
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/random/RandomBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/random/RandomBuiltins.java
-index 33b12a6..4c5f894 100644
+index 1b4cac8..6c6c620 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/random/RandomBuiltins.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/random/RandomBuiltins.java
 @@ -49,6 +49,7 @@ import java.nio.ByteBuffer;
@@ -1142,7 +1134,7 @@ index 33b12a6..4c5f894 100644
  import com.oracle.graal.python.PythonLanguage;
  import com.oracle.graal.python.annotations.ArgumentClinic;
  import com.oracle.graal.python.annotations.ArgumentClinic.ClinicConversion;
-@@ -303,6 +304,7 @@ public final class RandomBuiltins extends PythonBuiltins {
+@@ -312,6 +313,7 @@ public final class RandomBuiltins extends PythonBuiltins {
          @Specialization(guards = "k >= 64")
          @TruffleBoundary
          static PInt genBigInteger(PRandom random, int k) {
@@ -1151,10 +1143,10 @@ index 33b12a6..4c5f894 100644
              ByteBuffer bb = ByteBuffer.wrap(new byte[4 * ints]).order(ByteOrder.BIG_ENDIAN);
              for (int i = ints - 1; i > 0; --i) {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/str/StringBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/str/StringBuiltins.java
-index 978671e..65d5b2d 100644
+index 3c02720..870deeb 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/str/StringBuiltins.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/str/StringBuiltins.java
-@@ -592,7 +592,9 @@ public final class StringBuiltins extends PythonBuiltins {
+@@ -609,7 +609,9 @@ public final class StringBuiltins extends PythonBuiltins {
                          @Cached TruffleString.IndexOfStringNode indexOfStringNode) {
              TruffleString selfStr = castStr.cast(inliningTarget, self, ErrorMessages.REQUIRES_STRING_AS_LEFT_OPERAND, other);
              TruffleString otherStr = castStr.cast(inliningTarget, other, ErrorMessages.REQUIRES_STRING_AS_LEFT_OPERAND, other);
@@ -1165,7 +1157,7 @@ index 978671e..65d5b2d 100644
          }
      }
  
-@@ -841,6 +843,7 @@ public final class StringBuiltins extends PythonBuiltins {
+@@ -862,6 +864,7 @@ public final class StringBuiltins extends PythonBuiltins {
              if (cpStart >= cpLen) {
                  return 0;
              }
@@ -1173,7 +1165,7 @@ index 978671e..65d5b2d 100644
  
              int subLen = codePointLengthNode.execute(sub, TS_ENCODING);
              int pos = cpStart;
-@@ -1188,6 +1191,7 @@ public final class StringBuiltins extends PythonBuiltins {
+@@ -1211,6 +1214,7 @@ public final class StringBuiltins extends PythonBuiltins {
                  throw raiseNode.raise(inliningTarget, ValueError, ErrorMessages.EMPTY_SEPARATOR);
              }
              int selfLen = codePointLengthNode.execute(selfStr, TS_ENCODING);
@@ -1181,7 +1173,7 @@ index 978671e..65d5b2d 100644
              int indexOf = indexOfStringNode.execute(selfStr, sepStr, 0, selfLen, TS_ENCODING);
              TruffleString[] partitioned = new TruffleString[3];
              if (indexOf < 0) {
-@@ -1224,6 +1228,7 @@ public final class StringBuiltins extends PythonBuiltins {
+@@ -1247,6 +1251,7 @@ public final class StringBuiltins extends PythonBuiltins {
                  throw raiseNode.raise(inliningTarget, ValueError, ErrorMessages.EMPTY_SEPARATOR);
              }
              int selfLen = codePointLengthNode.execute(selfStr, TS_ENCODING);
@@ -1189,7 +1181,7 @@ index 978671e..65d5b2d 100644
              int lastIndexOf = lastIndexOfStringNode.execute(selfStr, sepStr, selfLen, 0, TS_ENCODING);
              TruffleString[] partitioned = new TruffleString[3];
              if (lastIndexOf < 0) {
-@@ -1260,6 +1265,7 @@ public final class StringBuiltins extends PythonBuiltins {
+@@ -1283,6 +1288,7 @@ public final class StringBuiltins extends PythonBuiltins {
                          @Cached TruffleString.CodePointAtIndexUTF32Node codePointAtIndexNode,
                          @Shared("substring") @Cached TruffleString.SubstringNode substringNode,
                          @Shared("appendNode") @Cached AppendNode appendNode) {
@@ -1197,7 +1189,7 @@ index 978671e..65d5b2d 100644
              return splitfields(self, maxsplit, appendNode, codePointLengthNode, codePointAtIndexNode, substringNode);
          }
  
-@@ -1271,6 +1277,7 @@ public final class StringBuiltins extends PythonBuiltins {
+@@ -1294,6 +1300,7 @@ public final class StringBuiltins extends PythonBuiltins {
                          @Shared("substring") @Cached TruffleString.SubstringNode substringNode,
                          @Shared("appendNode") @Cached AppendNode appendNode,
                          @Cached PRaiseNode raiseNode) {
@@ -1205,7 +1197,7 @@ index 978671e..65d5b2d 100644
              if (sep.isEmpty()) {
                  throw raiseNode.raise(inliningTarget, ValueError, ErrorMessages.EMPTY_SEPARATOR);
              }
-@@ -1376,6 +1383,7 @@ public final class StringBuiltins extends PythonBuiltins {
+@@ -1400,6 +1407,7 @@ public final class StringBuiltins extends PythonBuiltins {
                          @Cached TruffleString.LastIndexOfStringNode lastIndexOfStringNode,
                          @Shared @Cached TruffleString.SubstringNode substringNode,
                          @Cached PRaiseNode raiseNode) {
@@ -1213,7 +1205,7 @@ index 978671e..65d5b2d 100644
              if (sep.isEmpty()) {
                  throw raiseNode.raise(inliningTarget, ValueError, ErrorMessages.EMPTY_SEPARATOR);
              }
-@@ -1418,6 +1426,7 @@ public final class StringBuiltins extends PythonBuiltins {
+@@ -1443,6 +1451,7 @@ public final class StringBuiltins extends PythonBuiltins {
               */
              PList list = PFactory.createList(PythonLanguage.get(inliningTarget));
              int length = codePointLengthNode.execute(s, TS_ENCODING);
@@ -1221,7 +1213,7 @@ index 978671e..65d5b2d 100644
  
              int maxsplit2 = maxsplit;
              if (maxsplit2 < 0) {
-@@ -1701,6 +1710,7 @@ public final class StringBuiltins extends PythonBuiltins {
+@@ -1728,6 +1737,7 @@ public final class StringBuiltins extends PythonBuiltins {
          int cpStart = adjustStartIndex(start, cpLen);
          int cpEnd = adjustEndIndex(end, cpLen);
          if (cpStart < cpEnd) {
@@ -1229,7 +1221,7 @@ index 978671e..65d5b2d 100644
              return indexOfStringNode.execute(self, sub, cpStart, cpEnd, TS_ENCODING);
          } else if (sub.isEmpty() && cpStart == cpEnd && cpStart <= cpLen) {
              return cpStart;
-@@ -1713,6 +1723,7 @@ public final class StringBuiltins extends PythonBuiltins {
+@@ -1740,6 +1750,7 @@ public final class StringBuiltins extends PythonBuiltins {
          int cpStart = adjustStartIndex(start, cpLen);
          int cpEnd = adjustEndIndex(end, cpLen);
          if (cpStart < cpEnd) {
@@ -1238,10 +1230,10 @@ index 978671e..65d5b2d 100644
          } else if (sub.isEmpty() && cpStart == cpEnd && cpStart <= cpLen) {
              return cpStart;
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/str/StringNodes.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/str/StringNodes.java
-index 7da4308..bfb41c0 100644
+index 19ac96a..1f1495a 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/str/StringNodes.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/str/StringNodes.java
-@@ -409,6 +409,14 @@ public abstract class StringNodes {
+@@ -411,6 +411,14 @@ public abstract class StringNodes {
          }
      }
  
@@ -1256,7 +1248,7 @@ index 7da4308..bfb41c0 100644
      @ImportStatic({PGuards.class, PythonOptions.class})
      @GenerateInline(false)       // footprint reduction 56 -> 37
      public abstract static class JoinInternalNode extends PNodeWithContext {
-@@ -453,6 +461,7 @@ public abstract class StringNodes {
+@@ -455,6 +463,7 @@ public abstract class StringNodes {
  
              SequenceStorage storage = getSequenceStorageNode.execute(inliningTarget, sequence);
              int len = storage.length();
@@ -1264,7 +1256,7 @@ index 7da4308..bfb41c0 100644
  
              // shortcut
              if (isEmptyProfile.profile(inliningTarget, len == 0)) {
-@@ -685,6 +694,7 @@ public abstract class StringNodes {
+@@ -694,6 +703,7 @@ public abstract class StringNodes {
              if (maxCount == 0) {
                  return self;
              }
@@ -1401,7 +1393,7 @@ index 171fff5..4f1fc3a 100644
      @TruffleBoundary
      public void release() {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/thread/PRLock.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/thread/PRLock.java
-index 3dc9b97..66f806c 100644
+index 46d0d53..6f27f9e 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/thread/PRLock.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/thread/PRLock.java
 @@ -40,12 +40,9 @@
@@ -1443,8 +1435,22 @@ index 3dc9b97..66f806c 100644
      @Override
      @TruffleBoundary
      public void release() {
+diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/thread/PThreadHandle.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/thread/PThreadHandle.java
+index 3007d6d..a3a6a16 100644
+--- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/thread/PThreadHandle.java
++++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/thread/PThreadHandle.java
+@@ -119,6 +119,9 @@ public final class PThreadHandle extends PythonBuiltinObject {
+         assert state >= RUNNING : "thread not started";
+         assert exiting || ident != Thread.currentThread().threadId() : "Cannot join current thread";
+ 
++        if (thread == null && timeoutMillis != 0 && !isDone()) {
++            throw LwNoWait.forbidden(); // Leek Wars : poignee sans fil, ou fil principal ; personne ne la finira
++        }
+         Thread threadToJoin = thread;
+         if (threadToJoin != null) {
+             if (timeoutMillis < 0) {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/tuple/TupleBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/tuple/TupleBuiltins.java
-index f37cabf..3b080d6 100644
+index 58d983c..d656c8c 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/tuple/TupleBuiltins.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/tuple/TupleBuiltins.java
 @@ -213,6 +213,7 @@ public final class TupleBuiltins extends PythonBuiltins {
@@ -1455,7 +1461,7 @@ index f37cabf..3b080d6 100644
              for (int i = 0; i < tupleStore.length(); i++) {
                  Object seqItem = getItemNode.execute(tupleStore, i);
                  if (eqNode.execute(frame, inliningTarget, seqItem, value, RichCmpOp.Py_EQ)) {
-@@ -260,6 +261,7 @@ public final class TupleBuiltins extends PythonBuiltins {
+@@ -261,6 +262,7 @@ public final class TupleBuiltins extends PythonBuiltins {
                          @Cached TruffleStringBuilder.AppendStringNode appendStringNode,
                          @Cached TruffleStringBuilder.ToStringNode toStringNode) {
              SequenceStorage tupleStore = getTupleStorage.execute(inliningTarget, self);
@@ -1495,11 +1501,143 @@ index ea8d304..f8e4f58 100644
          }
      }
  }
+diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/compiler/AstOptimizer.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/compiler/AstOptimizer.java
+index 8000730..f384087 100644
+--- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/compiler/AstOptimizer.java
++++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/compiler/AstOptimizer.java
+@@ -123,7 +123,7 @@ public final class AstOptimizer implements BaseBytecodeDSLVisitor<ExprTy> {
+     @Override
+     public ExprTy visit(ExprTy.Name node) {
+         if (node.context == ExprContextTy.Load && node.id.equals("__debug__")) {
+-            return constant(node, ConstantValue.ofBoolean(optimizationLevel == 0));
++            return constant(node, ConstantValue.ofBoolean(optimizationLevel == 0), 1);
+         }
+         return node;
+     }
+@@ -144,7 +144,7 @@ public final class AstOptimizer implements BaseBytecodeDSLVisitor<ExprTy> {
+                 Object result = foldBinOp(node.op, leftObject, rightObject);
+                 ConstantValue value = asConstantValue(result);
+                 if (value != null) {
+-                    return constant(node, value);
++                    return constant(node, value, 1 + node.left.lwCost() + node.right.lwCost());
+                 }
+             } catch (PException e) {
+                 // CPython ignores ordinary errors raised while attempting constant folding.
+@@ -159,7 +159,9 @@ public final class AstOptimizer implements BaseBytecodeDSLVisitor<ExprTy> {
+         if (node.op == UnaryOpTy.Not && node.operand instanceof ExprTy.Compare compare && compare.ops.length == 1) {
+             CmpOpTy inverted = invertComparison(compare.ops[0]);
+             if (inverted != null) {
+-                return new ExprTy.Compare(compare.left, new CmpOpTy[]{inverted}, compare.comparators, compare.getSourceRange());
++                ExprTy result = new ExprTy.Compare(compare.left, new CmpOpTy[]{inverted}, compare.comparators, compare.getSourceRange());
++                result.lwOperations = 1 + compare.lwCost();
++                return result;
+             }
+         }
+         ConstantValue operand = getConstant(node.operand);
+@@ -168,7 +170,7 @@ public final class AstOptimizer implements BaseBytecodeDSLVisitor<ExprTy> {
+                 Object result = foldUnaryOp(node.op, PythonUtils.pythonObjectFromConstantValue(operand));
+                 ConstantValue value = asConstantValue(result);
+                 if (value != null) {
+-                    return constant(node, value);
++                    return constant(node, value, 1 + node.operand.lwCost());
+                 }
+             } catch (PException e) {
+                 // See visit(BinOp).
+@@ -183,7 +185,7 @@ public final class AstOptimizer implements BaseBytecodeDSLVisitor<ExprTy> {
+         if (node.context == ExprContextTy.Load) {
+             ConstantValue[] values = constantElements(node.elements);
+             if (values != null) {
+-                return constant(node, ConstantValue.ofTuple(values));
++                return constant(node, ConstantValue.ofTuple(values), lwCollectionCost(node.elements));
+             }
+         }
+         return node;
+@@ -199,7 +201,7 @@ public final class AstOptimizer implements BaseBytecodeDSLVisitor<ExprTy> {
+                 Object result = PyObjectGetItem.getUncached().execute(null, null, PythonUtils.pythonObjectFromConstantValue(value), PythonUtils.pythonObjectFromConstantValue(slice));
+                 ConstantValue constant = asConstantValue(result);
+                 if (constant != null) {
+-                    return constant(node, constant);
++                    return constant(node, constant, 1 + node.value.lwCost() + node.slice.lwCost());
+                 }
+             } catch (PException e) {
+                 // See visit(BinOp).
+@@ -333,14 +335,14 @@ public final class AstOptimizer implements BaseBytecodeDSLVisitor<ExprTy> {
+         if (expression instanceof ExprTy.List list) {
+             ConstantValue[] constants = constantElements(list.elements);
+             if (constants != null) {
+-                return constant(expression, ConstantValue.ofTuple(constants));
++                return constant(expression, ConstantValue.ofTuple(constants), lwCollectionCost(list.elements));
+             } else {
+                 return new ExprTy.Tuple(list.elements, list.context, list.getSourceRange());
+             }
+         } else if (expression instanceof ExprTy.Set set) {
+             ConstantValue[] constants = constantElements(set.elements);
+             if (constants != null) {
+-                return constant(expression, ConstantValue.ofFrozenset(constants));
++                return constant(expression, ConstantValue.ofFrozenset(constants), 1 + lwElementsCost(set.elements));
+             }
+         }
+         return expression;
+@@ -359,7 +361,10 @@ public final class AstOptimizer implements BaseBytecodeDSLVisitor<ExprTy> {
+             return null;
+         }
+         ExprTy formatted = new ExprTy.FormattedValue(tuple.elements[0], spec.charAt(1), null, tuple.elements[0].getSourceRange());
+-        return new ExprTy.JoinedStr(new ExprTy[]{formatted}, node.getSourceRange());
++        ExprTy result = new ExprTy.JoinedStr(new ExprTy[]{formatted}, node.getSourceRange());
++        // Leek Wars: %, the format and the tuple; an element that is a literal was part of a constant tuple
++        result.lwOperations = tuple.elements[0] instanceof ExprTy.Constant constant && lwInConstantCollection(constant) ? 1 : 2;
++        return result;
+     }
+ 
+     private static ConstantValue[] constantElements(ExprTy[] elements) {
+@@ -403,8 +408,40 @@ public final class AstOptimizer implements BaseBytecodeDSLVisitor<ExprTy> {
+         return expression instanceof ExprTy.Constant constant ? constant.value : null;
+     }
+ 
+-    private static ExprTy.Constant constant(SSTNode node, ConstantValue value) {
+-        return new ExprTy.Constant(value, null, node.getSourceRange());
++    private static ExprTy.Constant constant(SSTNode node, ConstantValue value, int lwOperations) {
++        ExprTy.Constant constant = new ExprTy.Constant(value, null, node.getSourceRange());
++        constant.lwOperations = lwOperations;
++        return constant;
++    }
++
++    /** Leek Wars: operations of a list or tuple display: one when all its elements are literals, else one more per element. */
++    private static int lwCollectionCost(ExprTy[] elements) {
++        return lwIsConstantCollection(elements) ? 1 : 1 + lwElementsCost(elements);
++    }
++
++    public static int lwElementsCost(ExprTy[] elements) {
++        int cost = 0;
++        for (ExprTy element : elements) {
++            cost += element.lwCost();
++        }
++        return cost;
++    }
++
++    /** Leek Wars: only literals of the source, not a folded expression such as -1. */
++    public static boolean lwIsConstantCollection(ExprTy[] elements) {
++        for (ExprTy element : elements) {
++            if (!(element instanceof ExprTy.Constant constant && lwInConstantCollection(constant))) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    private static boolean lwInConstantCollection(ExprTy.Constant constant) {
++        return constant.lwOperations == 0 && switch (constant.value.kind) {
++            case BOOLEAN, LONG, DOUBLE, CODEPOINTS, NONE -> true;
++            default -> false;
++        };
+     }
+ 
+     private static CmpOpTy invertComparison(CmpOpTy op) {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/compiler/bytecode_dsl/RootNodeCompiler.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/compiler/bytecode_dsl/RootNodeCompiler.java
-index 00eafcd..96d1106 100644
+index d3f401d..0aabc79 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/compiler/bytecode_dsl/RootNodeCompiler.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/compiler/bytecode_dsl/RootNodeCompiler.java
-@@ -70,11 +70,13 @@ import java.io.DataOutputStream;
+@@ -73,11 +73,13 @@ import java.io.DataOutputStream;
  import java.io.IOException;
  import java.io.PrintWriter;
  import java.io.StringWriter;
@@ -1513,7 +1651,15 @@ index 00eafcd..96d1106 100644
  import java.util.List;
  import java.util.Map;
  import java.util.Set;
-@@ -414,7 +416,22 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -94,6 +96,7 @@ import com.oracle.graal.python.builtins.objects.function.PArguments;
+ import com.oracle.graal.python.builtins.objects.function.PKeyword;
+ import com.oracle.graal.python.builtins.objects.object.PythonObject;
+ import com.oracle.graal.python.builtins.objects.type.TypeFlags;
++import com.oracle.graal.python.compiler.AstOptimizer;
+ import com.oracle.graal.python.compiler.CompilationScope;
+ import com.oracle.graal.python.compiler.MakeTypeParamKind;
+ import com.oracle.graal.python.compiler.SSTUtils;
+@@ -531,7 +534,22 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
      private BytecodeDSLCompilerResult compileRootNode(String name, ArgumentInfo argumentInfo, SSTNode node, BytecodeParser<Builder> parser) {
          qualName = getNewScopeQualName(name, scopeType);
  
@@ -1537,7 +1683,7 @@ index 00eafcd..96d1106 100644
          List<PBytecodeDSLRootNode> nodeList = nodes.getNodes();
          assert nodeList.size() == 1;
          PBytecodeDSLRootNode rootNode = nodeList.get(0);
-@@ -676,9 +693,34 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -793,11 +811,36 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
                  }
              }
          }
@@ -1546,8 +1692,8 @@ index 00eafcd..96d1106 100644
 +        if (lwRootRegion) {
 +            lwRegionBegin(b, node);
 +        }
-     }
- 
++    }
++
 +    /**
 +     * Leek Wars: a module, class or function body is made of statements, each a block of its own: no
 +     * block for the root (an LwCount of 0 at every call). A lambda, an eval, type parameters have
@@ -1561,8 +1707,8 @@ index 00eafcd..96d1106 100644
 +        boolean body = scopeType != TypeParams;
 +        return !(body && (node instanceof StmtTy.FunctionDef || node instanceof StmtTy.AsyncFunctionDef || node instanceof StmtTy.ClassDef ||
 +                        node instanceof ExprTy.ListComp || node instanceof ExprTy.SetComp || node instanceof ExprTy.DictComp || node instanceof ExprTy.GeneratorExp));
-+    }
-+
+     }
+ 
 +    private boolean lwRootRegion;
 +
      void endRootNode(Builder b) {
@@ -1570,16 +1716,19 @@ index 00eafcd..96d1106 100644
 +            lwRegionEnd();
 +        }
          b.endRoot();
-         endRootSourceSection(b);
+-        endSourceSection(b);
++        b.endSourceSection(); // beginRootSourceSection
          b.endSource();
-@@ -788,18 +830,55 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
-      * corresponding {@link #endSourceSection} call to ensure the Tag is closed.
-      */
-     boolean beginSourceSection(SSTNode node, Builder b) {
--        return beginSourceSection(node.getSourceRange(), b);
-+        boolean newStatement = beginSourceSection(node.getSourceRange(), b, false);
+         if (TEMP_LOCAL_TRACKING_ENABLED && !temporaryLocalsTraces.isEmpty()) {
+             throw new AssertionError(this.qualName + "\n\n" + formatTempLocalsStackTraces());
+@@ -906,14 +949,141 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+     }
+ 
+     void beginSourceSection(SSTNode node, Builder b) {
+-        beginSourceSection(node.getSourceRange(), b);
++        this.currentLocation = node.getSourceRange();
++        beginSourceSectionInner(b, node.getSourceRange());
 +        lwBeginNode(node, b);
-+        return newStatement;
 +    }
 +
 +    /**
@@ -1597,44 +1746,30 @@ index 00eafcd..96d1106 100644
 +        }
 +        boolean counted = region || node instanceof ExprTy;
 +        if (counted) {
-+            lwTick();
++            lwTick(node instanceof ExprTy expr ? expr.lwCost() : 1);
 +            lwOpenTags++;
 +        }
 +        lwSections.push((counted ? LW_COUNTED : 0) | (region ? LW_REGION : 0));
 +    }
 +
-+    /** A statement whose source section is narrower than its node (see emitFunctionDef). */
-+    boolean beginStatementSection(StmtTy node, SourceRange sourceRange, Builder b) {
-+        boolean newStatement = beginSourceSection(sourceRange, b, false);
-+        lwBeginNode(node, b);
-+        return newStatement;
-     }
- 
-     /**
-      * {@link #beginSourceSection(SSTNode, Builder)}
-      */
-     boolean beginSourceSection(SourceRange sourceRange, Builder b) {
-+        return beginSourceSection(sourceRange, b, true);
-+    }
-+
-+    private boolean beginSourceSection(SourceRange sourceRange, Builder b, boolean lwSection) {
-         SourceRange oldSourceRange = this.currentLocation;
-         this.currentLocation = sourceRange;
- 
-         beginSourceSectionInner(b, sourceRange);
- 
-+        if (lwSection) {
-+            lwSections.push(0);
++    private void lwEndNode() {
++        int lw = lwSections.pop();
++        if ((lw & LW_COUNTED) != 0) {
++            lwOpenTags--;
 +        }
-         if (oldSourceRange == null || oldSourceRange.startLine != sourceRange.startLine) {
-             b.beginTag(StatementTag.class);
-             b.beginBlock();
-@@ -808,6 +887,92 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
-         return false;
++        if ((lw & LW_REGION) != 0) {
++            lwRegionEnd();
++        }
      }
  
-+    // Leek Wars: what the matching endSourceSection closes for the operation counter. Stack rather
-+    // than a wider return type: the boolean result is threaded through ~70 call sites.
++    /** Not a node of the operation counter. */
+     void beginSourceSection(SourceRange sourceRange, Builder b) {
++        lwSections.push(0);
+         this.currentLocation = sourceRange;
+         beginSourceSectionInner(b, sourceRange);
+     }
+ 
++    // Leek Wars: what the matching endSourceSection closes for the operation counter
 +    private final ArrayDeque<Integer> lwSections = new ArrayDeque<>();
 +    private static final int LW_COUNTED = 1;
 +    private static final int LW_REGION = 2;
@@ -1651,6 +1786,8 @@ index 00eafcd..96d1106 100644
 +     */
 +    private final ArrayDeque<int[]> lwRegions = new ArrayDeque<>();
 +    private int lwCounting = -1;
++    /** Nodes whose operations are already counted by the node that contains them. */
++    private boolean lwMuted;
 +    private IdentityHashMap<Object, int[]> lwCosts;
 +    /**
 +     * Counted nodes open at this point of the root. The instrument counted them again each time a
@@ -1701,12 +1838,17 @@ index 00eafcd..96d1106 100644
 +
 +    /** One more operation in the current block. */
 +    private void lwTick() {
-+        if (lwCounts()) {
++        lwTick(1);
++    }
++
++    /** Leek Wars: also for nodes that the compiler evaluates without visiting them. */
++    private void lwTick(int operations) {
++        if (lwCounts() && !lwMuted) {
 +            int[] cost = lwRegions.peek();
 +            if (cost == null) {
 +                throw CompilerDirectives.shouldNotReachHere("counted node outside of any block of the operation counter");
 +            }
-+            cost[0]++;
++            cost[0] += operations;
 +        }
 +    }
 +
@@ -1719,24 +1861,77 @@ index 00eafcd..96d1106 100644
 +        b.endBlock();
 +    }
 +
-     /**
-      * Same as {@link #beginSourceSection(SSTNode, Builder)}, but does not emit tags or trace events
-      * (since the root has not been started yet). Avoids setting {@link #currentLocation} so that
-@@ -858,6 +1023,13 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+     void beginRootSourceSection(SSTNode node, Builder b) {
+         beginSourceSectionInner(b, getRootSourceRange(node));
+     }
+@@ -958,23 +1128,38 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
      }
  
-     void endSourceSection(Builder b, boolean closeTag) {
-+        int lw = lwSections.pop();
-+        if ((lw & LW_COUNTED) != 0) {
-+            lwOpenTags--;
-+        }
-+        if ((lw & LW_REGION) != 0) {
-+            lwRegionEnd();
-+        }
-         if (closeTag) {
-             b.endBlock();
-             b.endTag(StatementTag.class);
-@@ -1277,11 +1449,18 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+     void endSourceSection(Builder b) {
++        lwEndNode();
+         b.endSourceSection();
+     }
+ 
+     void beginStatement(SSTNode node, Builder b) {
+-        beginStatement(node.getSourceRange(), b);
++        beginStatement(node, node.getSourceRange(), b);
++    }
++
++    /** A statement whose source section may be narrower than its node (see emitFunctionDef). */
++    void beginStatement(SSTNode node, SourceRange sourceRange, Builder b) {
++        beginStatementInner(sourceRange, b);
++        lwBeginNode(node, b);
+     }
+ 
++    /** Not a node of the operation counter. */
+     void beginStatement(SourceRange sourceRange, Builder b) {
+-        beginSourceSection(sourceRange, b);
++        beginStatementInner(sourceRange, b);
++        lwSections.push(0);
++    }
++
++    private void beginStatementInner(SourceRange sourceRange, Builder b) {
++        this.currentLocation = sourceRange;
++        beginSourceSectionInner(b, sourceRange);
+         b.beginTag(StatementTag.class);
+         b.beginBlock();
+     }
+ 
+     void endStatement(Builder b) {
++        lwEndNode();
+         b.endBlock();
+         b.endTag(StatementTag.class);
+-        endSourceSection(b);
++        b.endSourceSection();
+     }
+ 
+     void beginReturn(Builder b) {
+@@ -1370,13 +1555,20 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+         StatementCompiler statementCompiler = new StatementCompiler(b);
+ 
+         if (comp.isAsync) {
++            // Leek Wars: one operation per iteration, as below
++            BiConsumer<StatementCompiler, Integer> body = (stmtComp, idx) -> {
++                lwRegionBegin(b, comp);
++                lwTick();
++                lwOpenTags++;
++                emitComprehensionBody(generators, idx, type, collection, accumulateProducer, stmtComp);
++                lwRegionEnd();
++                lwOpenTags--;
++            };
+             if (index == 0) {
+                 assert initialIterator != null;
+-                statementCompiler.emitAsyncFor(initialIterator, comp.target, null, true, index,
+-                                (stmtComp, idx) -> emitComprehensionBody(generators, idx, type, collection, accumulateProducer, stmtComp));
++                statementCompiler.emitAsyncFor(initialIterator, comp.target, null, true, index, body);
+             } else {
+-                statementCompiler.emitAsyncFor(comp.iter, comp.target, null, true, index,
+-                                (stmtComp, idx) -> emitComprehensionBody(generators, idx, type, collection, accumulateProducer, stmtComp));
++                statementCompiler.emitAsyncFor(comp.iter, comp.target, null, true, index, body);
+             }
+         } else {
+             BytecodeLocal localValue = beginTemporaryLocalOrGetLocal(comp.target, b);
+@@ -1407,11 +1599,18 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
              b.endForIterate();
              b.endBlock();
  
@@ -1747,15 +1942,15 @@ index 00eafcd..96d1106 100644
 +            lwTick();
 +            lwOpenTags++;
  
-             comp.target.accept(statementCompiler.new StoreVisitor(() -> b.emitLoadLocal(localValue)));
-             emitComprehensionBody(generators, index, type, collectionLocal, accumulateProducer, statementCompiler);
+             statementCompiler.storeTemporaryLocalToTarget(localValue, comp.target, b, false);
+             emitComprehensionBody(generators, index, type, collection, accumulateProducer, statementCompiler);
  
 +            lwRegionEnd();
 +            lwOpenTags--;
              b.endBlock();
              b.endWhile();
  
-@@ -1302,6 +1481,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -1432,6 +1631,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
                  b.beginIfThen();
                  statementCompiler.visitCondition(comp.ifs[i]);
                  b.beginBlock();
@@ -1763,7 +1958,7 @@ index 00eafcd..96d1106 100644
              }
          }
  
-@@ -1313,6 +1493,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -1443,6 +1643,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
  
          if (comp.ifs != null) {
              for (int i = 0; i < len(comp.ifs); i++) {
@@ -1771,7 +1966,7 @@ index 00eafcd..96d1106 100644
                  b.endBlock();
                  b.endIfThen();
              }
-@@ -1509,6 +1690,11 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -1662,6 +1863,11 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
              savedExLocal = currentSaveExceptionLocal;
          }
  
@@ -1783,7 +1978,7 @@ index 00eafcd..96d1106 100644
          statementCompiler.b.beginResumeYield();
          statementCompiler.b.beginResumeInstrumentedYield();
          statementCompiler.b.beginPreResumeYield(generatorExceptionStateLocal, savedExLocal);
-@@ -1522,6 +1708,9 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -1675,6 +1881,9 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
          statementCompiler.b.endPreResumeYield();
          statementCompiler.b.endResumeInstrumentedYield();
          statementCompiler.b.endResumeYield();
@@ -1793,7 +1988,24 @@ index 00eafcd..96d1106 100644
      }
  
      private void beginSetAttribute(String name, Builder b) {
-@@ -2026,16 +2215,21 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -2065,6 +2274,8 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+                 target.accept(new StoreVisitor(() -> {
+                     b.emitLoadLocal(temporaryLocal);
+                 }, allowFastLocalLookup));
++            } else {
++                lwTick(target.lwCost()); // Leek Wars: the value is already in the target, a local variable
+             }
+         }
+ 
+@@ -2137,6 +2348,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+             String mangled = maybeMangle(attribute);
+             Integer index = names.get(mangled);
+             TruffleString key = index != null ? namesInterned.get(index) : toInternedTruffleStringUncached(mangled);
++            lwTick(superCall.lwCost()); // Leek Wars: the call of super is not visited
+             // @formatter:off
+             BytecodeLocal typeArg = beginTemporaryLocal();
+             BytecodeLocal valueArg = beginTemporaryLocal();
+@@ -2288,16 +2500,21 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
          }
  
          public void acceptBoolOpArgs(ExprTy.BoolOp node) {
@@ -1824,72 +2036,134 @@ index 00eafcd..96d1106 100644
          }
  
          @Override
-@@ -2429,6 +2623,30 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -2518,7 +2735,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+                 ExprTy.Attribute attrAccess = (ExprTy.Attribute) func;
+                 ExprTy.Call superCall = getOptimizableSuperCall(attrAccess);
+                 if (superCall != null) {
+-                    beginSourceSection(attrAccess, b);
++                    beginSourceSection(attrAccess.getSourceRange(), b); // Leek Wars: counted with the call, as any method
+                     StackValue[] values = emitSuperLookup(superCall, attrAccess.attr, true);
+                     endSourceSection(b);
+                     directSuperCallable = values[0];
+@@ -2739,6 +2956,58 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
              }
          }
  
-+        private void emitComparison(ExprTy.Compare node, int i, BytecodeLocal tmp) {
++        private void emitComparison(ExprTy.Compare node, int i, StackValue tmp) {
 +            beginTraceLineChecked(b);
-+            beginComparison(node.ops[i]);
++
++            boolean isNoneComparison = false;
++            boolean isNotNoneComparison = false;
++            // Don't optimize to IsNone/IsNotNone if the rhs None must be stored to tmp for a later comparison.
++            if (i == node.comparators.length - 1) {
++                boolean comparesWithNone = node.comparators[i] instanceof ExprTy.Constant constant && constant.value.kind == ConstantValue.Kind.NONE;
++                isNoneComparison = comparesWithNone && (node.ops[i] == CmpOpTy.Is);
++                isNotNoneComparison = comparesWithNone && (node.ops[i] == CmpOpTy.IsNot);
++            }
++
++            if (isNoneComparison) {
++                b.beginIsNone();
++            } else if (isNotNoneComparison) {
++                b.beginIsNotNone();
++            } else {
++                beginComparison(node.ops[i]);
++            }
 +
 +            if (i == 0) {
 +                node.left.accept(this);
-+            } else if (i < node.comparators.length - 1) {
-+                b.emitLoadLocal(tmp);
 +            } else {
-+                loadAndEndTemporaryLocal(tmp);
++                // LHS stashed on stack from previous comparison.
++                b.emitLoadStackValue(tmp);
 +            }
 +
-+            if (i != node.comparators.length - 1) {
-+                b.beginTeeLocal(tmp);
++            if (isNoneComparison || isNotNoneComparison) {
++                lwTick(node.comparators[i].lwCost()); // Leek Wars: None is not visited
 +            }
-+            node.comparators[i].accept(this);
-+            if (i != node.comparators.length - 1) {
-+                b.endTeeLocal();
++            if (isNoneComparison) {
++                b.endIsNone();
++            } else if (isNotNoneComparison) {
++                b.endIsNotNone();
++            } else {
++                if (i == node.comparators.length - 1) {
++                    node.comparators[i].accept(this);
++                } else {
++                    // Stash RHS on stack for next comparison.
++                    b.beginBlock();
++                    b.beginStoreStackValue(tmp);
++                    node.comparators[i].accept(this);
++                    b.endStoreStackValue();
++                    b.emitLoadStackValue(tmp);
++                    b.endBlock();
++                }
++                endComparison(node.ops[i]);
 +            }
 +
-+            endComparison(node.ops[i]);
 +            endTraceLineChecked(node, b);
 +        }
 +
-         @Override
-         public Void visit(ExprTy.Compare node) {
-             boolean newStatement = beginSourceSection(node, b);
-@@ -2442,28 +2660,11 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
-                 tmp = beginTemporaryLocal();
+         /**
+          * Emits bytecode for a Compare node, which has one or more comparisons.
+          * <b>
+@@ -2773,53 +3042,11 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+                 b.beginBoolAnd();
              }
  
 -            for (int i = 0; i < node.comparators.length; i++) {
 -                beginTraceLineChecked(b);
--                beginComparison(node.ops[i]);
+-
+-                boolean isNoneComparison = false;
+-                boolean isNotNoneComparison = false;
+-                // Don't optimize to IsNone/IsNotNone if the rhs None must be stored to tmp for a later comparison.
+-                if (i == node.comparators.length - 1) {
+-                    boolean comparesWithNone = node.comparators[i] instanceof ExprTy.Constant constant && constant.value.kind == ConstantValue.Kind.NONE;
+-                    isNoneComparison = comparesWithNone && (node.ops[i] == CmpOpTy.Is);
+-                    isNotNoneComparison = comparesWithNone && (node.ops[i] == CmpOpTy.IsNot);
+-                }
+-
+-                if (isNoneComparison) {
+-                    b.beginIsNone();
+-                } else if (isNotNoneComparison) {
+-                    b.beginIsNotNone();
+-                } else {
+-                    beginComparison(node.ops[i]);
+-                }
 -
 -                if (i == 0) {
 -                    node.left.accept(this);
--                } else if (i < node.comparators.length - 1) {
--                    b.emitLoadLocal(tmp);
 -                } else {
--                    loadAndEndTemporaryLocal(tmp);
+-                    // LHS stashed on stack from previous comparison.
+-                    b.emitLoadStackValue(tmp);
 -                }
 -
--                if (i != node.comparators.length - 1) {
--                    b.beginTeeLocal(tmp);
--                }
--                node.comparators[i].accept(this);
--                if (i != node.comparators.length - 1) {
--                    b.endTeeLocal();
+-                if (isNoneComparison) {
+-                    b.endIsNone();
+-                } else if (isNotNoneComparison) {
+-                    b.endIsNotNone();
+-                } else {
+-                    if (i == node.comparators.length - 1) {
+-                        node.comparators[i].accept(this);
+-                    } else {
+-                        // Stash RHS on stack for next comparison.
+-                        b.beginBlock();
+-                        b.beginStoreStackValue(tmp);
+-                        node.comparators[i].accept(this);
+-                        b.endStoreStackValue();
+-                        b.emitLoadStackValue(tmp);
+-                        b.endBlock();
+-                    }
+-                    endComparison(node.ops[i]);
 -                }
 -
--                endComparison(node.ops[i]);
 -                endTraceLineChecked(node, b);
 +            emitComparison(node, 0, tmp);
 +            for (int i = 1; i < node.comparators.length; i++) {
 +                int index = i;
-+                BytecodeLocal chained = tmp;
++                StackValue chained = tmp;
 +                lwRegion(b, node.comparators[i], () -> emitComparison(node, index, chained)); // Leek Wars: the short-circuit may skip it
              }
  
              if (multipleComparisons) {
-@@ -2640,8 +2841,8 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -3003,8 +3230,8 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
  
              b.beginConditional();
              visitCondition(node.test);
@@ -1900,7 +2174,17 @@ index 00eafcd..96d1106 100644
              b.endConditional();
  
              endTraceLineChecked(node, b);
-@@ -3345,7 +3546,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -3047,6 +3274,9 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+ 
+             ConstantCollection constantCollection = tryCollectConstantCollection(node.elements);
+             if (constantCollection != null) {
++                if (!AstOptimizer.lwIsConstantCollection(node.elements)) {
++                    lwTick(AstOptimizer.lwElementsCost(node.elements)); // Leek Wars: folded elements (-1) are counted
++                }
+                 emitConstantList(constantCollection);
+             } else {
+                 b.beginMakeList();
+@@ -3687,7 +3917,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
                  if (node.msg == null) {
                      b.emitLoadConstant(PNone.NO_VALUE);
                  } else {
@@ -1909,7 +2193,27 @@ index 00eafcd..96d1106 100644
                  }
                  b.endAssertFailed();
  
-@@ -3761,7 +3962,8 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -4059,12 +4289,19 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+                             targetTuple.elements.length == valueElements.length &&
+                             containsNoStarred(targetTuple.elements) && containsNoStarred(valueElements)) {
+                 b.beginBlock();
++                // Leek Wars: neither tuple is visited; the elements of a constant one are not counted
++                lwTick(targetTuple.lwCost() + value.lwCost());
++                boolean muted = lwMuted;
++                lwMuted |= AstOptimizer.lwIsConstantCollection(valueElements);
++                lwOpenTags += 2;
+                 StackValue[] values = new StackValue[valueElements.length];
+                 for (int i = 0; i < values.length; i++) {
+                     b.beginBindStackValue();
+                     valueElements[i].accept(this);
+                     values[i] = b.endBindStackValue();
+                 }
++                lwOpenTags -= 2;
++                lwMuted = muted;
+                 for (int i = 0; i < values.length; i++) {
+                     int index = i;
+                     targetTuple.elements[i].accept(new StoreVisitor(() -> {
+@@ -4151,7 +4388,8 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
                      if (!isComprehension) {
                          continueLabel = b.createLabel();
                      }
@@ -1919,83 +2223,124 @@ index 00eafcd..96d1106 100644
                          b.beginBlock();
                              b.beginTryCatch();
                                  // try:
-@@ -3781,7 +3983,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -4171,7 +4409,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
                              b.endTryCatch();
                              b.emitLoadLocal(result);
                          b.endBlock();
--                    }));
-+                    })));
+-                    }, !isComprehension));
++                    }, !isComprehension)));
                      // TODO: GR-71890, we should clear result, or create a temporary local for each iteration
                      body.accept(this, arg);
                      if (!isComprehension) {
-@@ -4154,7 +4356,8 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -4524,8 +4762,9 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
  
          @Override
          public Void visit(StmtTy.Delete node) {
+-            beginStatement(node, b);
 -            new DeleteVisitor().visitSequence(node.targets);
-+            // Leek Wars: no source section for del, but a block of the counter for its targets
++            // Leek Wars: del is not an operation, but its targets are a block of the counter
++            beginStatement(node.getSourceRange(), b);
 +            lwRegion(b, node, () -> new DeleteVisitor().visitSequence(node.targets));
+             endStatement(b);
              return null;
          }
- 
-@@ -4220,9 +4423,8 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -4539,6 +4778,8 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+                 b.endPrintExpr();
+             } else if (!(node.value instanceof ExprTy.Constant)) {
+                 node.value.accept(this);
++            } else if (node.value.lwOperations != 0) {
++                lwTick(node.value.lwCost()); // Leek Wars: a folded expression
+             }
+             emitTraceLineChecked(node, b);
+             endStatement(b);
+@@ -4591,7 +4832,8 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
              // body
              b.beginBlock();
              continueLabel = b.createLabel();
--            node.target.accept(new StoreVisitor(() -> {
--                b.emitLoadLocal(value);
--            }));
+-            storeTemporaryLocalToTarget(value, node.target, b, true);
 +            // Leek Wars: the target, stored at each iteration
-+            lwRegion(b, node.target, () -> node.target.accept(new StoreVisitor(() -> b.emitLoadLocal(value))));
++            lwRegion(b, node.target, () -> storeTemporaryLocalToTarget(value, node.target, b, true));
  
              visitSequence(node.body);
              b.emitLabel(continueLabel);
-@@ -4254,7 +4456,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -4622,7 +4864,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
              // that, e.g., breakpoints inside the body fire only once the body actually executes and
              // not is declared. There is no simple way to get the exact line width here, so we just
              // approximate it with name width.
--            boolean newStatement = beginSourceSection(node.getSourceRange().startLineShiftColumn(name.length()), b);
-+            boolean newStatement = beginStatementSection(node, node.getSourceRange().startLineShiftColumn(name.length()), b);
+-            beginStatement(node.getSourceRange().startLineShiftColumn(name.length()), b);
++            beginStatement(node, node.getSourceRange().startLineShiftColumn(name.length()), b);
              // Note: source range of `node` excludes the source range of the decorators
              beginStoreLocal(name, b);
              if (decoratorList != null && decoratorList.length > 0) {
-@@ -4879,7 +5081,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
-                 b.endBlock();
+@@ -4965,6 +5207,9 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+                 return false;
+             }
+ 
++            if (cmp.ops[0] == CmpOpTy.Is || cmp.ops[0] == CmpOpTy.IsNot) {
++                lwTick(cmp.lwCost() + constant.lwCost()); // Leek Wars: the comparison and None are not visited
++            }
+             if (cmp.ops[0] == CmpOpTy.Is) {
+                 b.beginIsNone();
+                 cmp.left.accept(this);
+@@ -5126,7 +5371,9 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+             for (int i = 0; i < cases.length; i++) {
+                 emitMatchCase(cases[i], subject, afterCase[i], endMatch, i == cases.length - 1);
+                 b.emitLabel(afterCase[i]);
++                lwOpenTags++; // Leek Wars: a yield in a case is resumed inside the cases before it
+             }
++            lwOpenTags -= cases.length;
+ 
+             b.endBlock();
+             endStatement(b);
+@@ -5286,7 +5533,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+                 }
              }
              if (guard != null) {
--                visitCondition(guard);
-+                lwRegion(b, guard, () -> visitCondition(guard)); // Leek Wars: only if the pattern matched
+-                emitBranchIfFalse(pc.nextCase, guard);
++                lwRegion(b, guard, () -> emitBranchIfFalse(pc.nextCase, guard)); // Leek Wars: only if the pattern matched
              }
-             b.endPrimitiveBoolAnd();
          }
-@@ -5112,7 +5314,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
-                 // match class that's in the subject
+ 
+@@ -5299,6 +5546,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+ 
+         private void emitNegatedCondition(ExprTy condition) {
+             if (condition instanceof ExprTy.UnaryOp unaryOp && unaryOp.op == UnaryOpTy.Not) {
++                lwTick(unaryOp.lwCost()); // Leek Wars: not is not visited
+                 visitCondition(unaryOp.operand);
+             } else {
+                 b.beginNot();
+@@ -5474,7 +5722,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+             emitBranchIfFalse(pc.nextCase, () -> {
                  b.beginMatchClass(attrsValue);
-                     b.emitLoadLocal(pc.subject);
+                     b.emitLoadStackValue(pc.subject);
 -                    node.cls.accept(this); // get class type
 +                    lwRegion(b, node.cls, () -> node.cls.accept(this)); // get class type (Leek Wars: only if reached)
                      b.emitLoadConstant(patLen);
                      b.emitLoadConstant(tsAttrs);
                  b.endMatchClass();
-@@ -5202,7 +5404,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+@@ -5556,7 +5804,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
              for (int i = 0; i < keyLen; i++) {
                  ExprTy key = keys[i];
                  if (key instanceof ExprTy.Attribute) {
 -                    key.accept(this);
 +                    lwRegion(b, key, () -> key.accept(this)); // Leek Wars: only if reached
                  } else {
-                     ConstantValue constantValue = null;
-                     if (key instanceof ExprTy.UnaryOp || key instanceof ExprTy.BinOp) {
-@@ -5711,7 +5913,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
-             if (node.value instanceof ExprTy.UnaryOp || node.value instanceof ExprTy.BinOp) {
-                 createConstant(foldConstantOp(node.value));
-             } else if (node.value instanceof ExprTy.Constant || node.value instanceof ExprTy.Attribute) {
--                node.value.accept(this);
-+                lwRegion(b, node.value, () -> node.value.accept(this)); // Leek Wars: only if reached
-             } else {
-                 ctx.errorCallback.onError(ErrorType.Syntax, currentLocation, "patterns may only match literals and attribute lookups");
-             }
-@@ -6630,7 +6832,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+                     if (!(key instanceof ExprTy.Constant constant)) {
+                         throw ctx.errorCallback.onError(ErrorType.Syntax, node.getSourceRange(), "mapping pattern keys may only match literals and attribute lookups");
+@@ -5985,8 +6233,10 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+             emitBranchIfFalse(pc.nextCase, () -> {
+                 b.beginEq();
+                 b.emitLoadStackValue(pc.subject);
+-                if (node.value instanceof ExprTy.Constant || node.value instanceof ExprTy.Attribute) {
+-                    node.value.accept(this);
++                if (node.value instanceof ExprTy.Constant constant && constant.lwOperations != 0) {
++                    createConstant(constant.value); // Leek Wars: a folded pattern (-1, 1+2j) is not counted
++                } else if (node.value instanceof ExprTy.Constant || node.value instanceof ExprTy.Attribute) {
++                    lwRegion(b, node.value, () -> node.value.accept(this)); // Leek Wars: only if reached
+                 } else {
+                     ctx.errorCallback.onError(ErrorType.Syntax, currentLocation, "patterns may only match literals and attribute lookups");
+                 }
+@@ -6855,7 +7105,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
  
              b.beginBlock();
              b.emitTraceLineAtLoopHeader(currentLocation.startLine);
@@ -2004,6 +2349,47 @@ index 00eafcd..96d1106 100644
              b.endBlock();
  
              b.beginBlock();
+@@ -7072,7 +7322,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+ 
+         @Override
+         public Void visit(TypeAlias node) {
+-            beginStatement(node, b);
++            beginStatement(node.getSourceRange(), b); // Leek Wars: not an operation
+             String name = ((ExprTy.Name) node.name).id;
+             beginStoreLocal(name, b);
+ 
+@@ -7199,7 +7449,7 @@ public final class RootNodeCompiler implements BaseBytecodeDSLVisitor<BytecodeDS
+ 
+         @Override
+         public Void visit(StmtTy.Pass node) {
+-            beginStatement(node, b);
++            beginStatement(node.getSourceRange(), b); // Leek Wars: not an operation
+             emitTraceLineChecked(node, b);
+             endStatement(b);
+             return null;
+diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/lib/PyDictMerge.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/lib/PyDictMerge.java
+index b99e468..4fa4474 100644
+--- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/lib/PyDictMerge.java
++++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/lib/PyDictMerge.java
+@@ -67,6 +67,7 @@ import com.oracle.graal.python.nodes.builtins.ListNodes;
+ import com.oracle.graal.python.nodes.call.CallNode;
+ import com.oracle.graal.python.nodes.object.BuiltinClassProfiles.IsBuiltinObjectProfile;
+ import com.oracle.graal.python.nodes.object.GetClassNode.GetPythonObjectClassNode;
++import com.oracle.graal.python.runtime.PythonContext;
+ import com.oracle.graal.python.runtime.exception.PException;
+ import com.oracle.graal.python.runtime.sequence.storage.SequenceStorage;
+ import com.oracle.truffle.api.dsl.Cached;
+@@ -133,8 +134,10 @@ public abstract class PyDictMerge extends PNodeWithContext {
+             }
+             HashingStorageIterator iterator = getMappingIter.execute(inliningTarget, mappingStorage);
+             HashingStorage newStorage = targetStorage;
++            PythonContext context = PythonContext.get(inliningTarget);
+             while (iterNext.execute(inliningTarget, mappingStorage, iterator)) {
+                 newStorage = transferItem.execute(frame, inliningTarget, mappingStorage, iterator, newStorage);
++                context.lwCharge(1); // Leek Wars : dict.update, cf HashingStorageForEach
+                 if (initialSize != mappingLenNode.execute(inliningTarget, mappingStorage)) {
+                     throw raiseNode.raise(inliningTarget, RuntimeError, ErrorMessages.MUTATED_DURING_UPDATE, "dict");
+                 }
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/lib/PyIterNextNode.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/lib/PyIterNextNode.java
 index f311dab..1e84bec 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/lib/PyIterNextNode.java
@@ -2028,7 +2414,7 @@ index f311dab..1e84bec 100644
          assert slots.tp_iternext() != null;
          try {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/lib/PyLongFromUnicodeObject.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/lib/PyLongFromUnicodeObject.java
-index 363f4d9..464ad0c 100644
+index 916b90d..b90ec27 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/lib/PyLongFromUnicodeObject.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/lib/PyLongFromUnicodeObject.java
 @@ -42,6 +42,7 @@ package com.oracle.graal.python.lib;
@@ -2039,7 +2425,7 @@ index 363f4d9..464ad0c 100644
  import com.oracle.graal.python.builtins.PythonBuiltinClassType;
  import com.oracle.graal.python.builtins.modules.SysModuleBuiltins;
  import com.oracle.graal.python.builtins.objects.bytes.BytesNodes;
-@@ -240,6 +241,7 @@ public abstract class PyLongFromUnicodeObject extends Node {
+@@ -242,6 +243,7 @@ public abstract class PyLongFromUnicodeObject extends Node {
              s = s.replace("_", "");
  
              checkMaxDigits(inliningTarget, context, s.length(), base);
@@ -2048,56 +2434,10 @@ index 363f4d9..464ad0c 100644
              BigInteger bi;
              if (sign == '-') {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/nodes/bytecode_dsl/PBytecodeDSLRootNode.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/nodes/bytecode_dsl/PBytecodeDSLRootNode.java
-index f9fc7cb..8de7f72 100644
+index 6517441..02f9508 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/nodes/bytecode_dsl/PBytecodeDSLRootNode.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/nodes/bytecode_dsl/PBytecodeDSLRootNode.java
-@@ -58,7 +58,9 @@ import static com.oracle.graal.python.util.PythonUtils.tsLiteral;
- import static com.oracle.truffle.api.CompilerDirectives.shouldNotReachHere;
- 
- import java.math.BigInteger;
-+import java.util.HashMap;
- import java.util.Iterator;
-+import java.util.Map;
- import java.util.Set;
- import java.util.concurrent.atomic.AtomicReference;
- 
-@@ -423,6 +425,8 @@ public abstract class PBytecodeDSLRootNode extends PRootNode implements Bytecode
-     @CompilationFinal protected transient int maxProfileCEventStackSize;
-     @CompilationFinal(dimensions = 1) protected transient Assumption[] cellEffectivelyFinalAssumptions;
- 
-+    private transient Map<BytecodeDSLCodeUnit, PBytecodeDSLRootNode> childRootNodes;
-+
-     /*
-      * We don't want to store the assumption in MakeFunction node to be able to have an uncached version of it.
-      * So we put it into the root of the function that MakeFunction is creating.
-@@ -459,10 +463,9 @@ public abstract class PBytecodeDSLRootNode extends PRootNode implements Bytecode
-     @TruffleBoundary
-     protected void prepareForInstrumentation(Set<Class<?>> materializedTags) {
-         super.prepareForInstrumentation(materializedTags);
--        PythonLanguage language = getLanguage();
-         for (Object constant : co.constants) {
-             if (constant instanceof BytecodeDSLCodeUnit codeUnit) {
--                PBytecodeDSLRootNode rootNode = language.createCachedRootNode(l -> codeUnit.createRootNode(l, isInternal()), codeUnit);
-+                PBytecodeDSLRootNode rootNode = getOrCreateChildRootNode(codeUnit);
-                 rootNode.getCallTarget();
-             }
-         }
-@@ -472,6 +475,14 @@ public abstract class PBytecodeDSLRootNode extends PRootNode implements Bytecode
-         return getLanguage(PythonLanguage.class);
-     }
- 
-+    @TruffleBoundary
-+    public final synchronized PBytecodeDSLRootNode getOrCreateChildRootNode(BytecodeDSLCodeUnit codeUnit) {
-+        if (childRootNodes == null) {
-+            childRootNodes = new HashMap<>();
-+        }
-+        return childRootNodes.computeIfAbsent(codeUnit, unit -> unit.createRootNode(getLanguage(), isInternal()));
-+    }
-+
-     public void setMetadata(BytecodeDSLCodeUnit co, ParserCallbacksImpl parserErrorCallback, boolean internal) {
-         CompilerDirectives.transferToInterpreterAndInvalidate();
-         this.co = co;
-@@ -1373,6 +1384,35 @@ public abstract class PBytecodeDSLRootNode extends PRootNode implements Bytecode
+@@ -1444,6 +1444,35 @@ public abstract class PBytecodeDSLRootNode extends PRootNode implements Bytecode
          return assumption;
      }
  
@@ -2133,7 +2473,7 @@ index f9fc7cb..8de7f72 100644
      @Operation
      @ConstantOperand(type = int.class)
      public static final class ArrayIndex {
-@@ -1909,8 +1949,15 @@ public abstract class PBytecodeDSLRootNode extends PRootNode implements Bytecode
+@@ -1980,8 +2009,15 @@ public abstract class PBytecodeDSLRootNode extends PRootNode implements Bytecode
                          @Bind BytecodeNode bytecode,
                          @Cached PyIterNextNode next,
                          @Cached IsBuiltinObjectProfile errorProfile) {
@@ -2190,7 +2530,7 @@ index 0d63dfa..9cb83e3 100644
  
      protected static int getTraits(Object object, InteropLibrary interop) {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/EmulatedPosixSupport.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/EmulatedPosixSupport.java
-index 1e1b092..1c3bec4 100644
+index 5475ab3..d5dcf1c 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/EmulatedPosixSupport.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/EmulatedPosixSupport.java
 @@ -220,6 +220,7 @@ import org.graalvm.nativeimage.ImageInfo;
@@ -2201,27 +2541,29 @@ index 1e1b092..1c3bec4 100644
  import com.oracle.graal.python.PythonLanguage;
  import com.oracle.graal.python.annotations.PythonOS;
  import com.oracle.graal.python.builtins.modules.PosixModuleBuiltins;
-@@ -248,6 +249,7 @@ import com.oracle.graal.python.runtime.PosixSupportLibrary.UniversalSockAddr;
- import com.oracle.graal.python.runtime.PosixSupportLibrary.UniversalSockAddrLibrary;
- import com.oracle.graal.python.runtime.PosixSupportLibrary.UnixSockAddr;
- import com.oracle.graal.python.runtime.PosixSupportLibrary.UnsupportedPosixFeatureException;
+@@ -227,6 +228,7 @@ import com.oracle.graal.python.builtins.objects.exception.OSErrorEnum;
+ import com.oracle.graal.python.builtins.objects.exception.OSErrorEnum.ErrorAndMessagePair;
+ import com.oracle.graal.python.builtins.objects.exception.OSErrorEnum.OperationWouldBlockException;
+ import com.oracle.graal.python.nodes.ErrorMessages;
 +import com.oracle.graal.python.runtime.exception.PException;
  import com.oracle.graal.python.runtime.exception.PythonExitException;
  import com.oracle.graal.python.util.FileDeleteShutdownHook;
  import com.oracle.graal.python.util.IPAddressUtil;
-@@ -505,6 +507,8 @@ public final class EmulatedPosixSupport extends PosixResources {
+@@ -476,12 +478,27 @@ public final class EmulatedPosixSupport extends PosixResources {
+             throw posixException(OSErrorEnum.EBADF);
          }
          try {
-             return doWriteOp(data.getByteBuffer(), (WritableByteChannel) channel);
+-            return writableChannel.write(data.getByteBuffer());
++            return doWriteOp(data.getByteBuffer(), writableChannel);
 +        } catch (PException e) {
 +            throw e; // LwNoWait
          } catch (Exception e) {
-             errorBranch.enter(inliningTarget);
-             throw posixException(OSErrorEnum.fromException(e, eqNode));
-@@ -513,6 +517,14 @@ public final class EmulatedPosixSupport extends PosixResources {
+             throw posixException(OSErrorEnum.fromException(e));
+         }
+     }
  
-     @TruffleBoundary(allowInlining = true)
-     private static int doWriteOp(ByteBuffer data, WritableByteChannel channel) throws IOException {
++    @TruffleBoundary
++    private static int doWriteOp(ByteBuffer data, WritableByteChannel channel) throws IOException {
 +        if (channel instanceof SelectableChannel selectable && selectable.isBlocking()) {
 +            // Leek Wars : un pipe plein ne sera vide par personne (un seul fil), on ne l'attend pas.
 +            int written = LwNoWait.withoutWaiting(selectable, () -> channel.write(data));
@@ -2230,19 +2572,22 @@ index 1e1b092..1c3bec4 100644
 +            }
 +            return written;
 +        }
-         return channel.write(data);
-     }
- 
-@@ -529,6 +541,8 @@ public final class EmulatedPosixSupport extends PosixResources {
++        return channel.write(data);
++    }
++
+     @Override
+     @TruffleBoundary
+     public int getWindowsConsoleType(int fd) {
+@@ -503,6 +520,8 @@ public final class EmulatedPosixSupport extends PosixResources {
          }
          try {
-             return readBytesFromChannel((ReadableByteChannel) channel, length);
+             return readBytesFromChannel(readableChannel, length);
 +        } catch (PException e) {
 +            throw e; // LwNoWait
          } catch (Exception e) {
-             errorBranch.enter(inliningTarget);
-             throw posixException(OSErrorEnum.fromException(e, eqNode));
-@@ -548,7 +562,16 @@ public final class EmulatedPosixSupport extends PosixResources {
+             throw posixException(OSErrorEnum.fromException(e));
+         }
+@@ -521,7 +540,16 @@ public final class EmulatedPosixSupport extends PosixResources {
          }
          size = Math.min(size, MAX_READ);
          ByteBuffer dst = ByteBuffer.allocate((int) size);
@@ -2261,10 +2606,10 @@ index 1e1b092..1c3bec4 100644
              return new Buffer(PythonUtils.EMPTY_BYTE_ARRAY, 0);
          } else {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/PythonContext.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/PythonContext.java
-index 783e569..18b1cb8 100644
+index a1da746..12f9207 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/PythonContext.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/runtime/PythonContext.java
-@@ -100,6 +100,7 @@ import java.util.logging.Level;
+@@ -94,6 +94,7 @@ import java.util.logging.Level;
  
  import org.graalvm.options.OptionKey;
  
@@ -2272,7 +2617,7 @@ index 783e569..18b1cb8 100644
  import com.oracle.graal.python.PythonLanguage;
  import com.oracle.graal.python.annotations.PythonOS;
  import com.oracle.graal.python.builtins.Python3Core;
-@@ -156,6 +157,7 @@ import com.oracle.graal.python.runtime.PythonContextFactory.GetThreadStateNodeGe
+@@ -149,6 +150,7 @@ import com.oracle.graal.python.runtime.PythonContextFactory.GetThreadStateNodeGe
  import com.oracle.graal.python.runtime.arrow.ArrowSupport;
  import com.oracle.graal.python.runtime.exception.ExceptionUtils;
  import com.oracle.graal.python.runtime.exception.PException;
@@ -2280,7 +2625,7 @@ index 783e569..18b1cb8 100644
  import com.oracle.graal.python.runtime.exception.PythonExitException;
  import com.oracle.graal.python.runtime.exception.PythonThreadKillException;
  import com.oracle.graal.python.runtime.locale.PythonLocale;
-@@ -745,6 +747,122 @@ public final class PythonContext extends Python3Core {
+@@ -746,6 +748,122 @@ public final class PythonContext extends Python3Core {
      private static final String J_NO_CAPI = "could not determine Graal.Python's C API library path. You need to pass --python.CAPI if you want to use the C extension modules.";
  
      private PythonModule mainModule;
@@ -2403,13 +2748,3 @@ index 783e569..18b1cb8 100644
      private final List<ShutdownHook> shutdownHooks = new ArrayList<>();
      private final List<AtExitHook> atExitHooks = new ArrayList<>();
      private final List<Object> auditHooks = new ArrayList<>();
-@@ -1118,6 +1236,9 @@ public final class PythonContext extends Python3Core {
-                 noFDHandler.run();
-                 throw CompilerDirectives.shouldNotReachHere();
-             }
-+            if (q.isEmpty()) {
-+                throw LwNoWait.forbidden(); // pipe vide, ecrivain ouvert : personne ne l'ecrira
-+            }
-             Object[] o = new Object[]{PNone.NONE};
-             TruffleSafepoint.setBlockedThreadInterruptible(node, (lbq) -> {
-                 o[0] = take(lbq);

@@ -102,9 +102,12 @@ exécuter des binaires depuis l'arbre de build :
   première, et un écart fait échouer la compilation. Comme ce coût est une constante du code,
   aucun code sérialisé autre que les modules gelés n'est chargé pendant un tour compté
   (`marshal.loads`, `.pyc`, `types.CodeType`) : ses octets fixeraient le coût de ses blocs.
-  Il rétroporte aussi le correctif amont `ad0345f` (oracle/graalpython#1083 : fuite des nœuds
-  racine sous engine partagé, jusqu'au `MemoryError` de tout l'isolate). À retirer dès qu'une
-  release le contient.
+  Un nœud que GraalPy replie ou évalue sans le visiter (`AstOptimizer`, `x is None`, `a, b = b, a`,
+  `super().f()`, cible de boucle locale) garde le coût qu'il a dans le source : `ExprTy.lwOperations`
+  et `lwTick`. Une montée de version ne change ainsi pas ce que paie une IA ; à revérifier à chaque
+  fois en comparant le coût des `LwCount` de chaque fonction d'un corpus entre les deux versions.
+  Le module natif `_decimal` n'est pas exposé : ses calculs ne sont ni comptés, ni bornés, ni
+  interruptibles. `decimal` retombe sur `_pydecimal`.
   Aucune attente pour une IA (`LwNoWait`) : son code n'a qu'un fil, un verrou pris ou une file
   vide ne seraient libérés par personne. `time.sleep`, les verrous (`AbstractPythonLock` :
   `Lock`, `RLock`, `Event`, `Condition`, sémaphores), `SimpleQueue.get` et les lectures ou
