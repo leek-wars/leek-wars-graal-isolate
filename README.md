@@ -248,6 +248,13 @@ l'image avant de le créer) :
    `BOOTSTRAP_SHA256` (le `.sha256` de la release, qui doit égaler le `digest` de l'asset).
 2. `./build.sh` (il repart de zéro : les pins ont changé) — si les patches ne s'appliquent plus,
    les régénérer (ils sont minuscules, cf. `patches/`).
+   Vérifier alors que le code des IA coûte autant qu'avant, en mode JVM (sans image) : construire
+   `graalpython:GRAALPYTHON`, `graal-js:GRAALJS` et `graal-js:LW_INSTRUMENT` dans les deux versions,
+   lancer `scripts/parite/Cout.java <liste de fichiers .py> <sortie.tsv>` (coût posé par le compilateur
+   dans chaque fonction : `scripts/parite/cas.py`, la bibliothèque standard d'UNE des deux versions) et
+   `Dyn.java scripts/parite/extraits-{py,js}.txt <sortie.tsv>` (opérations et résultats à l'exécution)
+   avec chacune, puis `comparer.py`. Chercher aussi les modules natifs nouveaux : leurs calculs ne
+   sont ni comptés ni bornés (cf `_decimal`).
 3. Pour tester avant de publier : copier `dist/*.jar` dans `libs/` du generator (sans lancer
    `libs/fetch-isolate.sh`, qui remettrait le jar épinglé), bump la version des AUTRES deps
    GraalVM de `build.gradle` à l'unisson, suite de tests polyglot du generator, puis publier
