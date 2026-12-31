@@ -59,6 +59,100 @@ index 6e3e377..cb9ef51 100644
      ExprTy(SourceRange sourceRange) {
          super(sourceRange);
      }
+diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/PythonLanguage.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/PythonLanguage.java
+index 90cdb6b..8dcdf38 100644
+--- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/PythonLanguage.java
++++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/PythonLanguage.java
+@@ -42,6 +42,8 @@ import java.nio.file.InvalidPathException;
+ import java.util.Arrays;
+ import java.util.Collections;
+ import java.util.EnumSet;
++import java.util.Iterator;
++import java.util.LinkedHashMap;
+ import java.util.List;
+ import java.util.Map;
+ import java.util.ServiceLoader;
+@@ -974,13 +976,19 @@ public final class PythonLanguage extends TruffleLanguage<PythonContext> {
+     private final ConcurrentHashMap<TruffleString, BytecodeTargetCacheEntry> cachedBytecodeTargets = new ConcurrentHashMap<>();
+     private final ConcurrentHashMap<BytecodeDSLCodeUnit, CallTarget> cachedFrozenTargets = new ConcurrentHashMap<>();
+ 
+-    private record SourceTargetCacheKey(TruffleString filename, InputType inputType, int optimize, int flags) {
++    private record SourceTargetCacheKey(String filename, String sourceText, InputType inputType, int optimize, int flags) {
+     }
+ 
+-    private record SourceTargetCacheEntry(Source source, CallTarget callTarget) {
+-    }
+-
+-    private final ConcurrentHashMap<SourceTargetCacheKey, SourceTargetCacheEntry> cachedSourceTargets = new ConcurrentHashMap<>();
++    /*
++     * Leek Wars : cache borne, le contenu dans la cle. En amont, une entree par nom de fichier, jamais retiree :
++     * tous les joueurs partagent l'engine, un guest qui invente des noms remplirait l'isolate (hors de
++     * sandbox.MaxHeapMemory, l'entree appartient au langage), et deux joueurs qui ont chacun leur utils.py se
++     * la prendraient a chaque combat. Le code retenu pese quelques centaines d'octets par caractere de source.
++     */
++    private static final int LW_SOURCE_TARGETS_MAX_ENTRIES = 512;
++    private static final int LW_SOURCE_TARGETS_MAX_CHARS = 2_000_000;
++    private final LinkedHashMap<SourceTargetCacheKey, CallTarget> cachedSourceTargets = new LinkedHashMap<>(16, 0.75f, true);
++    private long cachedSourceTargetsChars;
+ 
+     @TruffleBoundary
+     public CallTarget cacheBytecodeTarget(TruffleString filename, long sourceHash, Supplier<CallTarget> createTarget) {
+@@ -995,11 +1003,6 @@ public final class PythonLanguage extends TruffleLanguage<PythonContext> {
+             LOGGER.log(Level.FINEST, () -> "Caching CallTarget for bytecode file " + filename);
+             return new BytecodeTargetCacheEntry(sourceHash, createTarget.get());
+         }).callTarget();
+-        /*
+-         * A source import may have populated the source cache before it created its bytecode file.
+-         * Once we have successfully loaded that bytecode file, keep only the bytecode file cached.
+-         */
+-        cachedSourceTargets.keySet().removeIf(sourceKey -> sourceKey.filename() == key);
+         return callTarget;
+     }
+ 
+@@ -1008,17 +1011,33 @@ public final class PythonLanguage extends TruffleLanguage<PythonContext> {
+         if (singleContext) {
+             return createTarget.get();
+         }
+-        SourceTargetCacheKey key = new SourceTargetCacheKey(internString(filename), inputType, optimize, flags);
+-        return cachedSourceTargets.compute(key, (k, oldEntry) -> {
+-            if (oldEntry != null && sourceText.toJavaStringUncached().contentEquals(oldEntry.source().getCharacters())) {
+-                return oldEntry;
++        SourceTargetCacheKey key = new SourceTargetCacheKey(filename.toJavaStringUncached(), sourceText.toJavaStringUncached(), inputType, optimize, flags);
++        synchronized (cachedSourceTargets) {
++            CallTarget cached = cachedSourceTargets.get(key);
++            if (cached != null) {
++                return cached;
+             }
+-            LOGGER.log(Level.FINEST, () -> "Caching CallTarget for source file " + filename);
+-            RootCallTarget callTarget = (RootCallTarget) createTarget.get();
+-            PBytecodeDSLRootNode rootNode = (PBytecodeDSLRootNode) callTarget.getRootNode();
+-            Source source = rootNode.getSource();
+-            return new SourceTargetCacheEntry(source, callTarget);
+-        }).callTarget();
++        }
++        LOGGER.log(Level.FINEST, () -> "Caching CallTarget for source file " + filename);
++        // Hors du verrou : compiler peut lever, ou etre interrompu par la limite d'un contexte
++        CallTarget callTarget = createTarget.get();
++        int chars = key.sourceText().length();
++        if (chars > LW_SOURCE_TARGETS_MAX_CHARS / 4) {
++            return callTarget;
++        }
++        synchronized (cachedSourceTargets) {
++            CallTarget other = cachedSourceTargets.putIfAbsent(key, callTarget);
++            if (other != null) {
++                return other;
++            }
++            cachedSourceTargetsChars += chars;
++            Iterator<SourceTargetCacheKey> eldest = cachedSourceTargets.keySet().iterator();
++            while (cachedSourceTargets.size() > LW_SOURCE_TARGETS_MAX_ENTRIES || cachedSourceTargetsChars > LW_SOURCE_TARGETS_MAX_CHARS) {
++                cachedSourceTargetsChars -= eldest.next().sourceText().length();
++                eldest.remove();
++            }
++        }
++        return callTarget;
+     }
+ 
+     @TruffleBoundary
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/Python3Core.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/Python3Core.java
 index b9957f1..a693eb5 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/Python3Core.java
@@ -145,7 +239,7 @@ index 684e2fb..4788eda 100644
                  }
                  return result;
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/GraalPythonModuleBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/GraalPythonModuleBuiltins.java
-index 0eab54c..4d1b3fb 100644
+index 0eab54c..4e64bb0 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/GraalPythonModuleBuiltins.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/GraalPythonModuleBuiltins.java
 @@ -74,6 +74,7 @@ import static com.oracle.graal.python.util.PythonUtils.TS_ENCODING;
@@ -156,7 +250,17 @@ index 0eab54c..4d1b3fb 100644
  import java.io.IOException;
  import java.io.InputStreamReader;
  import java.io.PrintWriter;
-@@ -1002,13 +1003,54 @@ public final class GraalPythonModuleBuiltins extends PythonBuiltins {
+@@ -615,7 +616,8 @@ public final class GraalPythonModuleBuiltins extends PythonBuiltins {
+                         // Fall back to Marshal's empty source.
+                     }
+                 }
+-                return MarshalModuleBuiltins.fromBytecodeFile(context.getLanguage(), bytecodeFile, sourceFile, bytes, 16, bytes.length - 16, cacheKey);
++                return MarshalModuleBuiltins.fromBytecodeFile(context.getLanguage(), bytecodeFile, sourceFile, bytes, 16, bytes.length - 16, cacheKey,
++                                context.isPyFileInLanguageHome(bytecodeFile)); // Leek Wars : .pyc de la bibliotheque standard, en lecture seule pour le guest
+             } catch (MarshalModuleBuiltins.Marshal.MarshalError me) {
+                 throw PRaiseNode.raiseStatic(inliningTarget, me.type, me.message, me.arguments);
+             } catch (IOException | SecurityException | UnsupportedOperationException | IllegalArgumentException e) {
+@@ -1002,13 +1004,54 @@ public final class GraalPythonModuleBuiltins extends PythonBuiltins {
          }
      }
  
@@ -216,7 +320,7 @@ index 0eab54c..4d1b3fb 100644
      }
  
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/MarshalModuleBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/MarshalModuleBuiltins.java
-index 31b8812..cd19cf2 100644
+index 31b8812..f4275ae 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/MarshalModuleBuiltins.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/MarshalModuleBuiltins.java
 @@ -477,6 +477,21 @@ public final class MarshalModuleBuiltins extends PythonBuiltins {
@@ -224,8 +328,8 @@ index 31b8812..cd19cf2 100644
  
          private final PythonLanguage language;
 +        /**
-+         * Leek Wars : code des modules geles de l'image. Tout autre code serialise (marshal.loads, .pyc,
-+         * types.CodeType) est refuse pendant un tour compte : le cout de ses blocs (constantes de LwCount)
++         * Leek Wars : code des modules geles de l'image et .pyc de la bibliotheque standard, que le guest ne
++         * peut pas ecrire. Tout autre code serialise (marshal.loads, .pyc du joueur, types.CodeType) est refuse pendant un tour compte : le cout de ses blocs (constantes de LwCount)
 +         * viendrait des octets, que le joueur peut ecrire.
 +         */
 +        boolean lwTrusted;
@@ -293,6 +397,17 @@ index 31b8812..cd19cf2 100644
                                      marshal.sourceReference = sourceReference;
                                      marshal.cacheKey = cacheKey;
                                      return marshal.readObject();
+@@ -1668,8 +1698,9 @@ public final class MarshalModuleBuiltins extends PythonBuiltins {
+     }
+ 
+     @TruffleBoundary
+-    public static Object fromBytecodeFile(PythonLanguage language, TruffleFile bytecodeFile, TruffleFile sourceFile, byte[] bytes, int offset, int length, long cacheKey) throws IOException {
++    public static Object fromBytecodeFile(PythonLanguage language, TruffleFile bytecodeFile, TruffleFile sourceFile, byte[] bytes, int offset, int length, long cacheKey, boolean lwTrusted) throws IOException {
+         MarshalModuleBuiltins.Marshal marshal = new MarshalModuleBuiltins.Marshal(language, bytes, length + offset, cacheKey, bytecodeFile, 0);
++        marshal.lwTrusted = lwTrusted;
+         marshal.sourceReference = sourceFile == null ? null : new SourceReference(sourceFile);
+         marshal.in.skipBytes(offset);
+         return marshal.readObject();
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/MathModuleBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/MathModuleBuiltins.java
 index 029f6ac..d13396b 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/MathModuleBuiltins.java

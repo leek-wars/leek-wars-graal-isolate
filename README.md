@@ -100,14 +100,17 @@ exécuter des binaires depuis l'arbre de build :
   que de l'arbre (pas de la mise en forme du source) : chaque copie d'un bloc (corps d'un
   `finally` émis à chaque sortie, sérialisation des modules gelés) reprend le coût de la
   première, et un écart fait échouer la compilation. Comme ce coût est une constante du code,
-  aucun code sérialisé autre que les modules gelés n'est chargé pendant un tour compté
-  (`marshal.loads`, `.pyc`, `types.CodeType`) : ses octets fixeraient le coût de ses blocs.
+  aucun code sérialisé autre que les modules gelés et la bibliothèque standard n'est chargé pendant un tour compté
+  (`marshal.loads`, `.pyc` hors de la bibliothèque standard, `types.CodeType`) : ses octets fixeraient le coût de ses blocs.
   Un nœud que GraalPy replie ou évalue sans le visiter (`AstOptimizer`, `x is None`, `a, b = b, a`,
   `super().f()`, cible de boucle locale) garde le coût qu'il a dans le source : `ExprTy.lwOperations`
   et `lwTick`. Une montée de version ne change ainsi pas ce que paie une IA ; à revérifier à chaque
   fois en comparant le coût des `LwCount` de chaque fonction d'un corpus entre les deux versions.
   Le module natif `_decimal` n'est pas exposé : ses calculs ne sont ni comptés, ni bornés, ni
   interruptibles. `decimal` retombe sur `_pydecimal`.
+  Le cache du code des modules importés, commun à tous les contextes de l'engine
+  (`PythonLanguage.cacheSourceTarget`), est borné et sa clé comprend le contenu : en amont il garde
+  une entrée par nom de fichier, sans limite et hors de `sandbox.MaxHeapMemory`.
   Aucune attente pour une IA (`LwNoWait`) : son code n'a qu'un fil, un verrou pris ou une file
   vide ne seraient libérés par personne. `time.sleep`, les verrous (`AbstractPythonLock` :
   `Lock`, `RLock`, `Event`, `Condition`, sémaphores), `SimpleQueue.get` et les lectures ou
