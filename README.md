@@ -104,8 +104,11 @@ exécuter des binaires depuis l'arbre de build :
   (`marshal.loads`, `.pyc` hors de la bibliothèque standard, `types.CodeType`) : ses octets fixeraient le coût de ses blocs.
   Un nœud que GraalPy replie ou évalue sans le visiter (`AstOptimizer`, `x is None`, `a, b = b, a`,
   `super().f()`, cible de boucle locale) garde le coût qu'il a dans le source : `ExprTy.lwOperations`
-  et `lwTick`. Une montée de version ne change ainsi pas ce que paie une IA ; à revérifier à chaque
-  fois en comparant le coût des `LwCount` de chaque fonction d'un corpus entre les deux versions.
+  et `lwTick`. Une montée de version ne change ainsi pas ce que paie le code d'une IA ; à revérifier à
+  chaque fois en comparant le coût des `LwCount` de chaque fonction d'un corpus entre les deux
+  versions. La bibliothèque standard, elle, change de coût avec son code (imports), et baisse quand
+  l'amont réécrit une fonction en Java (en 25.6 : `functools.reduce` et presque tout `operator`) :
+  seul l'appel est compté, plus les éléments que l'itération native parcourt.
   Le module natif `_decimal` n'est pas exposé : ses calculs ne sont ni comptés, ni bornés, ni
   interruptibles. `decimal` retombe sur `_pydecimal`.
   Le cache du code des modules importés, commun à tous les contextes de l'engine
