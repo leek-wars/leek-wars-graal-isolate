@@ -1634,6 +1634,50 @@ index 58d983c..d656c8c 100644
              int len = tupleStore.length();
              if (len == 0) {
                  return T_EMPTY_PARENS;
+diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/PythonManagedClass.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/PythonManagedClass.java
+index 0588c26..64379d1 100644
+--- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/PythonManagedClass.java
++++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/PythonManagedClass.java
+@@ -29,6 +29,7 @@ import static com.oracle.graal.python.builtins.PythonBuiltinClassType.TypeError;
+ import static com.oracle.graal.python.nodes.SpecialAttributeNames.T___DOC__;
+ 
+ import com.oracle.graal.python.PythonLanguage;
++import com.oracle.graal.python.builtins.PythonBuiltinClassType;
+ import com.oracle.graal.python.builtins.objects.PNone;
+ import com.oracle.graal.python.builtins.objects.cext.PythonAbstractNativeObject;
+ import com.oracle.graal.python.builtins.objects.cext.capi.CApiContext;
+@@ -45,6 +46,7 @@ import com.oracle.graal.python.builtins.objects.type.TypeNodes.GetSubclassesNode
+ import com.oracle.graal.python.nodes.ErrorMessages;
+ import com.oracle.graal.python.nodes.PGuards;
+ import com.oracle.graal.python.nodes.PRaiseNode;
++import com.oracle.graal.python.runtime.PythonContext;
+ import com.oracle.graal.python.runtime.exception.PException;
+ import com.oracle.graal.python.runtime.object.PFactory;
+ import com.oracle.graal.python.runtime.sequence.storage.MroSequenceStorage;
+@@ -283,12 +285,23 @@ public abstract class PythonManagedClass extends PythonObject implements PythonA
+         }
+     }
+ 
++    /**
++     * Leek Wars : prix d'une classe sans autre parent qu'object, en operations. Fixe : le parcours des sous-classes de la base
++     * (addSubclass) n'est pas facture, le GC en change le nombre. Creer une classe occupe ~30 us.
++     */
++    private static final int LW_CLASS_OPS = 250;
++
+     /**
+      * This method supports initialization and solves boot-order problems and should not normally be
+      * used.
+      */
+     private void unsafeSetSuperClass(PythonAbstractClass... newBaseClasses) {
+         CompilerAsserts.neverPartOfCompilation();
++        for (PythonAbstractClass base : newBaseClasses) {
++            if (base instanceof PythonBuiltinClass builtin && builtin.getType() == PythonBuiltinClassType.PythonObject) {
++                PythonContext.get(null).lwCharge(LW_CLASS_OPS);
++            }
++        }
+         // TODO: if this is used outside bootstrapping, it needs to call
+         // computeMethodResolutionOrder for subclasses.
+ 
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/slots/TpSlotIterNext.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/slots/TpSlotIterNext.java
 index ea8d304..f8e4f58 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/slots/TpSlotIterNext.java
