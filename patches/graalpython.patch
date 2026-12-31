@@ -239,7 +239,7 @@ index 684e2fb..4788eda 100644
                  }
                  return result;
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/GraalPythonModuleBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/GraalPythonModuleBuiltins.java
-index 0eab54c..4e64bb0 100644
+index 0eab54c..29aee3d 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/GraalPythonModuleBuiltins.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/modules/GraalPythonModuleBuiltins.java
 @@ -74,6 +74,7 @@ import static com.oracle.graal.python.util.PythonUtils.TS_ENCODING;
@@ -250,7 +250,32 @@ index 0eab54c..4e64bb0 100644
  import java.io.IOException;
  import java.io.InputStreamReader;
  import java.io.PrintWriter;
-@@ -615,7 +616,8 @@ public final class GraalPythonModuleBuiltins extends PythonBuiltins {
+@@ -549,7 +550,8 @@ public final class GraalPythonModuleBuiltins extends PythonBuiltins {
+             try {
+                 // get_data
+                 TruffleString strBytecodePath = PyObjectStrAsTruffleStringNode.executeUncached(bytecodePath);
+-                TruffleFile bytecodeFile = context.getPublicTruffleFileRelaxed(strBytecodePath).getAbsoluteFile().normalize();
++                // Leek Wars : comme read_file, sinon un .pyc de la bibliotheque standard n'est pas lisible sans IO
++                TruffleFile bytecodeFile = context.getPublicTruffleFileRelaxed(strBytecodePath.toJavaStringUncached(), PythonLanguage.T_DEFAULT_PYTHON_EXTENSIONS).getAbsoluteFile().normalize();
+                 byte[] bytes = bytecodeFile.readAllBytes();
+                 // _classify_pyc
+                 if (bytes.length < 16 || !Arrays.equals(bytes, 0, 4, MAGIC_NUMBER_BYTES, 0, 4)) {
+@@ -574,7 +576,7 @@ public final class GraalPythonModuleBuiltins extends PythonBuiltins {
+                     if (!checkHashBasedPycs.equals("never") && (checkSource || checkHashBasedPycs.equals("always"))) {
+                         // get_data
+                         TruffleString strSourcePath = PyObjectStrAsTruffleStringNode.executeUncached(sourcePath);
+-                        TruffleFile sourceFile = context.getEnv().getPublicTruffleFile(strSourcePath.toJavaStringUncached()).getAbsoluteFile().normalize();
++                        TruffleFile sourceFile = context.getPublicTruffleFileRelaxed(strSourcePath.toJavaStringUncached(), PythonLanguage.T_DEFAULT_PYTHON_EXTENSIONS).getAbsoluteFile().normalize();
+                         byte[] sourceBytes = sourceFile.readAllBytes();
+                         long rawMagicNumber = Integer.toUnsignedLong(ARRAY_ACCESSOR_LE.getInt(MAGIC_NUMBER_BYTES, 0));
+                         long sourceHash = ARRAY_ACCESSOR_LE.getLong(ImpModuleBuiltins.SourceHashNode.hashSource(rawMagicNumber, sourceBytes, sourceBytes.length), 0);
+@@ -610,12 +612,13 @@ public final class GraalPythonModuleBuiltins extends PythonBuiltins {
+                 if (sourcePath != PNone.NONE) {
+                     try {
+                         TruffleString strSourcePath = PyObjectStrAsTruffleStringNode.executeUncached(sourcePath);
+-                        sourceFile = context.getPublicTruffleFileRelaxed(strSourcePath).getAbsoluteFile().normalize();
++                        sourceFile = context.getPublicTruffleFileRelaxed(strSourcePath.toJavaStringUncached(), PythonLanguage.T_DEFAULT_PYTHON_EXTENSIONS).getAbsoluteFile().normalize();
+                     } catch (SecurityException | UnsupportedOperationException | IllegalArgumentException ignored) {
                          // Fall back to Marshal's empty source.
                      }
                  }
@@ -260,7 +285,7 @@ index 0eab54c..4e64bb0 100644
              } catch (MarshalModuleBuiltins.Marshal.MarshalError me) {
                  throw PRaiseNode.raiseStatic(inliningTarget, me.type, me.message, me.arguments);
              } catch (IOException | SecurityException | UnsupportedOperationException | IllegalArgumentException e) {
-@@ -1002,13 +1004,54 @@ public final class GraalPythonModuleBuiltins extends PythonBuiltins {
+@@ -1002,13 +1005,54 @@ public final class GraalPythonModuleBuiltins extends PythonBuiltins {
          }
      }
  
