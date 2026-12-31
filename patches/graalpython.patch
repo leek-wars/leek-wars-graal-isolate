@@ -734,7 +734,7 @@ index 23fcc2a..848c853 100644
  
          private static int isEqual(int i, byte[] haystack, byte[] needle, int len2) {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/HashingStorageNodes.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/HashingStorageNodes.java
-index 6a4992c..1a99dc9 100644
+index 6a4992c..2eb3fc5 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/HashingStorageNodes.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/HashingStorageNodes.java
 @@ -76,6 +76,7 @@ import com.oracle.graal.python.nodes.attributes.ReadAttributeFromPythonObjectNod
@@ -745,25 +745,24 @@ index 6a4992c..1a99dc9 100644
  import com.oracle.truffle.api.CompilerAsserts;
  import com.oracle.truffle.api.CompilerDirectives;
  import com.oracle.truffle.api.CompilerDirectives.ValueType;
-@@ -1331,9 +1332,15 @@ public class HashingStorageNodes {
-     @GenerateCached(false)
-     @ImportStatic({PGuards.class})
-     public abstract static class HashingStorageForEach extends Node {
--        @SuppressWarnings("unchecked")
-         public static <T> T executeUncached(HashingStorage storage, HashingStorageForEachCallback<T> callback, T accumulator) {
--            return (T) HashingStorageForEachNodeGen.getUncached().executeUntyped(null, null, storage, (HashingStorageForEachCallback<Object>) callback, accumulator);
-+            // Leek Wars : pas de lwCharge ici. Ces parcours sont internes (sous-classes d'un type, dont le GC change le
-+            // nombre) : definir une classe coutait une operation par sous-classe d'object, jamais le meme compte.
+@@ -1336,6 +1337,16 @@ public class HashingStorageNodes {
+             return (T) HashingStorageForEachNodeGen.getUncached().executeUntyped(null, null, storage, (HashingStorageForEachCallback<Object>) callback, accumulator);
+         }
+ 
++        /** Leek Wars : executeUncached sans lwCharge, cf TypeNodes.lwForEachSubclass. */
++        public static <T> T lwExecuteFree(HashingStorage storage, HashingStorageForEachCallback<T> callback, T accumulator) {
 +            T result = accumulator;
 +            HashingStorageIterator it = HashingStorageGetIterator.executeUncached(storage);
 +            while (HashingStorageIteratorNext.executeUncached(storage, it)) {
 +                result = callback.execute(null, null, storage, it, result);
 +            }
 +            return result;
-         }
- 
++        }
++
          @SuppressWarnings("unchecked")
-@@ -1352,6 +1359,7 @@ public class HashingStorageNodes {
+         public final <T> T execute(Frame frame, Node inliningTarget, HashingStorage storage, HashingStorageForEachCallback<T> callback, T accumulator) {
+             CompilerAsserts.partialEvaluationConstant(callback);
+@@ -1352,6 +1363,7 @@ public class HashingStorageNodes {
                          @Cached InlinedLoopConditionProfile loopProfile) {
              int loopCount = 0;
              Object accumulator = accumulatorIn;
@@ -771,7 +770,7 @@ index 6a4992c..1a99dc9 100644
              try {
                  HashingStorageIterator aIter = getIter.execute(inliningTarget, storage);
                  while (loopProfile.profile(inliningTarget, iterNext.execute(inliningTarget, storage, aIter))) {
-@@ -1359,6 +1367,8 @@ public class HashingStorageNodes {
+@@ -1359,6 +1371,8 @@ public class HashingStorageNodes {
                          loopCount++;
                      }
                      accumulator = callback.execute(frame, callbackInliningTarget, storage, aIter, accumulator);
@@ -1681,7 +1680,7 @@ index 58d983c..d656c8c 100644
              if (len == 0) {
                  return T_EMPTY_PARENS;
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/PythonManagedClass.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/PythonManagedClass.java
-index 0588c26..64379d1 100644
+index 0588c26..f18e8e5 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/PythonManagedClass.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/PythonManagedClass.java
 @@ -29,6 +29,7 @@ import static com.oracle.graal.python.builtins.PythonBuiltinClassType.TypeError;
@@ -1705,7 +1704,7 @@ index 0588c26..64379d1 100644
      }
  
 +    /**
-+     * Leek Wars : prix d'une classe sans autre parent qu'object, en operations. Fixe : le parcours des sous-classes de la base
++     * Leek Wars : prix d'une classe qui a object parmi ses parents directs, en operations. Fixe : le parcours des sous-classes de la base
 +     * (addSubclass) n'est pas facture, le GC en change le nombre. Creer une classe occupe ~30 us.
 +     */
 +    private static final int LW_CLASS_OPS = 250;
@@ -1723,6 +1722,84 @@ index 0588c26..64379d1 100644
 +        }
          // TODO: if this is used outside bootstrapping, it needs to call
          // computeMethodResolutionOrder for subclasses.
+ 
+diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/TypeBuiltins.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/TypeBuiltins.java
+index 88cd6e0..74b898f 100644
+--- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/TypeBuiltins.java
++++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/TypeBuiltins.java
+@@ -875,6 +875,7 @@ public final class TypeBuiltins extends PythonBuiltins {
+                         @Bind Node inliningTarget) {
+             PythonAbstractClass[] array = GetSubclassesAsArrayNode.executeUncached(cls);
+             Object[] classes = new Object[array.length];
++            PythonContext.lwChargeCurrent(array.length); // Leek Wars : les sous-classes rendues
+             PythonUtils.arraycopy(array, 0, classes, 0, array.length);
+             return PFactory.createList(PythonLanguage.get(inliningTarget), classes);
+         }
+diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/TypeNodes.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/TypeNodes.java
+index 010868b..b0d0066 100644
+--- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/TypeNodes.java
++++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/TypeNodes.java
+@@ -644,6 +644,19 @@ public abstract class TypeNodes {
+         }
+     }
+ 
++    /**
++     * Leek Wars : parcours des sous-classes de base, quand une classe s'y ajoute ou la quitte. Gratuit pour un type natif : le GC change le nombre de ses
++     * sous-classes, et definir une classe en coutait une operation chacune, jamais le meme compte (prix fixe, cf
++     * PythonManagedClass.LW_CLASS_OPS). Facture pour une classe du joueur, qui en choisit le nombre.
++     */
++    static <T> void lwForEachSubclass(PythonAbstractClass base, HashingStorage storage, HashingStorageForEachCallback<T> callback, T accumulator) {
++        if (base instanceof PythonBuiltinClass) {
++            HashingStorageForEach.lwExecuteFree(storage, callback, accumulator);
++        } else {
++            HashingStorageForEach.executeUncached(storage, callback, accumulator);
++        }
++    }
++
+     public static final class GetSubclassesNode {
+         static record KeyAndHash(Object key, long hash) {
+         }
+@@ -667,9 +680,9 @@ public abstract class TypeNodes {
+             }
+         }
+ 
+-        static void clearEmptyReferences(EconomicMapStorage storage) {
++        static void clearEmptyReferences(PythonAbstractClass base, EconomicMapStorage storage) {
+             List<KeyAndHash> acc = new ArrayList<>();
+-            HashingStorageForEach.executeUncached(storage, new CollectEmptyKeys(), acc);
++            lwForEachSubclass(base, storage, new CollectEmptyKeys(), acc);
+             for (KeyAndHash k : acc) {
+                 storage.removeUncached(k.key(), k.hash());
+             }
+@@ -689,7 +702,7 @@ public abstract class TypeNodes {
+                 storage = EconomicMapStorage.create();
+                 dict.setDictStorage(storage);
+             } else {
+-                clearEmptyReferences((EconomicMapStorage) storage);
++                clearEmptyReferences(base, (EconomicMapStorage) storage);
+             }
+             ((EconomicMapStorage) storage).putUncached(weakref, hash, weakref);
+         }
+@@ -717,8 +730,8 @@ public abstract class TypeNodes {
+             PDict dict = executeUncached(base);
+             HashingStorage storage = dict.getDictStorage();
+             if (storage instanceof EconomicMapStorage ems) {
+-                HashingStorageForEach.executeUncached(ems, new RemoveSubclassValue(), subclass);
+-                clearEmptyReferences(ems);
++                lwForEachSubclass(base, ems, new RemoveSubclassValue(), subclass);
++                clearEmptyReferences(base, ems);
+             } else {
+                 assert storage == EmptyStorage.INSTANCE : "Unexpected storage type!";
+             }
+@@ -770,7 +783,8 @@ public abstract class TypeNodes {
+                 return EMPTY;
+             }
+             ArrayList<PythonAbstractClass> list = new ArrayList<>();
+-            HashingStorageForEach.executeUncached(storage, new EachSubclassAdd(), list);
++            // Leek Wars : gratuit, affecter un attribut de classe passe par ici ; __subclasses__() facture sa liste
++            HashingStorageForEach.lwExecuteFree(storage, new EachSubclassAdd(), list);
+             return list.toArray(EMPTY);
+         }
  
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/slots/TpSlotIterNext.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/type/slots/TpSlotIterNext.java
 index ea8d304..f8e4f58 100644

@@ -157,7 +157,7 @@ index d80da898..7fed258c 100644
      }
 diff --git a/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxMemoryLimitGuard.java b/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxMemoryLimitGuard.java
 new file mode 100644
-index 00000000..a84c7bcb
+index 00000000..867148ce
 --- /dev/null
 +++ b/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxMemoryLimitGuard.java
 @@ -0,0 +1,509 @@
@@ -216,10 +216,10 @@ index 00000000..a84c7bcb
 +final class SandboxMemoryLimitGuard {
 +
 +    /** Age of a computation from which the guest can be paused for it. */
-+    private static final long STARVED_NANOS = 125_000_000L;
++    private static final long STARVED_NANOS = 250_000_000L;
 +    /** Allocations of the guest since the request or the last slice for a slice. */
 +    private static final long STARVING_BYTES = 16L << 20;
-+    private static final long MIN_SLICE_NANOS = 50_000_000L;
++    private static final long MIN_SLICE_NANOS = 100_000_000L;
 +    /**
 +     * Share of the slices the computation gets when they help. A computation starved by another guest gets a tenth
 +     * at most; one that the paused guest starved, a half or more, less what the collections it triggers take.

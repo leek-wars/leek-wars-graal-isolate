@@ -69,9 +69,9 @@ exécuter des binaires depuis l'arbre de build :
   Enfin `sandbox.MaxHeapMemory` (`SandboxMemoryLimitGuard`, nouveau fichier : `build.sh` le retire
   avant d'appliquer le patch) : la mesure du retenu tourne sur un autre thread pendant que le guest
   alloue ; pour une Map ou un dict de millions de petits objets, le GC Serial de l'isolate l'affamait
-  et le guest remplissait l'isolate sans être coupé. Une mesure affamée (en cours depuis 125 ms,
-  vieille génération qui grandit d'un huitième du cap, autant alloué par le guest) le suspend par
-  tranches (3 fois le temps qu'il a tourné, 9 fois au-delà d'un demi-isolate, 0,5 s au plus) jusqu'à
+  et le guest remplissait l'isolate sans être coupé. Une mesure affamée (en cours depuis 250 ms,
+  moins de la moitié du temps CPU, 16 Mo alloués depuis par le guest) le suspend par tranches (100 ms,
+  puis 0,5 s tant que la suspension aide la mesure ; seuils dans `SandboxMemoryLimitGuard`) jusqu'à
   conclure, sans repartir de zéro ; un guest dont le tas ne grandit pas n'est pas suspendu. Et une
   mesure n'est demandée que si une borne tirée des générations du GC dépasse aussi le cap : en amont,
   toute allocation comptait, et un guest qui alloue des temporaires en avait une en continu. La
