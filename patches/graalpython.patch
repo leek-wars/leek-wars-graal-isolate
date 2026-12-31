@@ -781,7 +781,7 @@ index 6a4992c..1a99dc9 100644
              } finally {
                  if (loopCount != 0) {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/SequenceStorageNodes.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/SequenceStorageNodes.java
-index e5f6c45..0e0145b 100644
+index e5f6c45..d7d1bc4 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/SequenceStorageNodes.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/SequenceStorageNodes.java
 @@ -1943,7 +1943,7 @@ public abstract class SequenceStorageNodes {
@@ -952,6 +952,52 @@ index e5f6c45..0e0145b 100644
                  Object seqItem = getItemNode.execute(inliningTarget, s, i);
                  if (eqNode.execute(frame, inliningTarget, seqItem, item, RichCmpOp.Py_EQ)) {
                      return i;
+@@ -4383,6 +4389,12 @@ public abstract class SequenceStorageNodes {
+                             @Cached InlinedCountingConditionProfile arrayGrowProfile,
+                             @Cached GetElementType getElementType,
+                             @Cached PyIterNextNode nextNode) {
++                // Leek Wars : une copie de liste ou de tuple ne compte pas, meme si ce noeud, partage par tous les contextes, a
++                // d'abord servi a un autre iterable : createBuiltinFastPath n'est alors plus essaye.
++                SequenceStorage copy = iterator instanceof PBuiltinIterator builtin ? CreateStorageFromIteratorUncachedNode.lwCopy(builtin) : null;
++                if (copy != null) {
++                    return copy;
++                }
+                 boolean haveLen = haveLenProfile.profile(inliningTarget, len >= 0);
+                 SequenceStorage s = createStorage(frame, iterator, haveLen ? len : startSizeProfiled, expectedElementType, nextNode, inliningTarget, arrayGrowProfile);
+                 return profileResult(getElementType, inliningTarget, s, !haveLen);
+@@ -4412,16 +4424,25 @@ public abstract class SequenceStorageNodes {
+                 return executeImpl(iterator, len);
+             }
+ 
++            /** Copie du stockage qu'un iterateur de liste ou de tuple neuf parcourrait, null sinon. */
+             @TruffleBoundary
+-            private static SequenceStorage executeImpl(Object iterator, int len) {
+-                if (iterator instanceof PBuiltinIterator pbi) {
+-                    if (GetPythonObjectClassNode.executeUncached(pbi) == PythonBuiltinClassType.PIterator && pbi.index == 0 && !pbi.isExhausted()) {
+-                        SequenceStorage s = GetInternalIteratorSequenceStorage.executeUncached(pbi);
+-                        if (s != null) {
+-                            return CopyNode.executeUncached(s);
+-                        }
++            static SequenceStorage lwCopy(PBuiltinIterator pbi) {
++                if (GetPythonObjectClassNode.executeUncached(pbi) == PythonBuiltinClassType.PIterator && pbi.index == 0 && !pbi.isExhausted()) {
++                    SequenceStorage s = GetInternalIteratorSequenceStorage.executeUncached(pbi);
++                    if (s != null) {
++                        pbi.setExhausted();
++                        return CopyNode.executeUncached(s);
+                     }
+                 }
++                return null;
++            }
++
++            @TruffleBoundary
++            private static SequenceStorage executeImpl(Object iterator, int len) {
++                SequenceStorage copy = iterator instanceof PBuiltinIterator pbi ? lwCopy(pbi) : null;
++                if (copy != null) {
++                    return copy;
++                }
+                 return create().createStorageUninitialized(null, null, iterator, PyIterNextNode.getUncached(), len >= 0 ? len : START_SIZE);
+             }
+         }
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/decimal/DecimalContextUtils.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/decimal/DecimalContextUtils.java
 index e4b1e5c..f201147 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/decimal/DecimalContextUtils.java
