@@ -43,6 +43,27 @@ index 98455b85..6cc4875c 100644
          }
          return null;
      }
+diff --git a/truffle/src/com.oracle.truffle.polyglot/src/com/oracle/truffle/polyglot/isolate/GuestPolyglotIsolateServices.java b/truffle/src/com.oracle.truffle.polyglot/src/com/oracle/truffle/polyglot/isolate/GuestPolyglotIsolateServices.java
+index 66bb427f..6dbe7a05 100644
+--- a/truffle/src/com.oracle.truffle.polyglot/src/com/oracle/truffle/polyglot/isolate/GuestPolyglotIsolateServices.java
++++ b/truffle/src/com.oracle.truffle.polyglot/src/com/oracle/truffle/polyglot/isolate/GuestPolyglotIsolateServices.java
+@@ -155,6 +155,16 @@ final class GuestPolyglotIsolateServices implements PolyglotIsolateServices {
+         if (maxIsolateMemory != -1 && maxHeapSize != maxIsolateMemory) {
+             throw new IllegalStateException(String.format("The runtime option 'MaxHeapSize' is %d, but 'engine.MaxIsolateMemory' requires %d.", maxHeapSize, maxIsolateMemory));
+         }
++        if (maxIsolateMemory != -1) {
++            /*
++             * LW: the heap starts at 128 MB and the default policy only grows the young generation once half of
++             * the time is spent in GC (AdaptiveCollectionPolicy2.GC_TIME_RATIO), which cost a third of the run
++             * time of large AIs. Here rather than with MaxHeapSize: the host sets that one (jars of upstream). Not
++             * copied to compilation isolates. Address space, not committed memory: only the young generation (a
++             * third) is filled before the first collection.
++             */
++            RuntimeOptions.set("MinHeapSize", Math.min(maxIsolateMemory / 5 * 2, 1_000_000_000L));
++        }
+         Enum<?> untrustedCodePolicy = engineOptionValues.get(PolyglotIsolateAccessor.ENGINE.getUntrustedCodeMitigationOption());
+         if (PolyglotIsolateAccessor.ENGINE.isUntrustedCodeMitigationPolicySoftware(untrustedCodePolicy)) {
+             // memory masking is only implemented on AMD64
 diff --git a/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxMemoryLimitChecker.java b/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxMemoryLimitChecker.java
 index d80da898..7fed258c 100644
 --- a/truffle/src/com.oracle.truffle.sandbox/src/com/oracle/truffle/sandbox/SandboxMemoryLimitChecker.java
@@ -662,20 +683,3 @@ index 9cb8152b..13b02a77 100644
  
      static final class ThreadReference extends WeakReference<Thread> {
          final SandboxThreadContext threadContext;
-diff --git a/truffle/src/com.oracle.truffle.polyglot/src/com/oracle/truffle/polyglot/isolate/GuestPolyglotIsolateServices.java b/truffle/src/com.oracle.truffle.polyglot/src/com/oracle/truffle/polyglot/isolate/GuestPolyglotIsolateServices.java
---- a/truffle/src/com.oracle.truffle.polyglot/src/com/oracle/truffle/polyglot/isolate/GuestPolyglotIsolateServices.java
-+++ b/truffle/src/com.oracle.truffle.polyglot/src/com/oracle/truffle/polyglot/isolate/GuestPolyglotIsolateServices.java
-@@ -195,6 +195,13 @@
-         long xmX = engineOptionValues.get(PolyglotIsolateAccessor.ENGINE.getMaxIsolateMemoryOption());
-         if (xmX != -1) {
-             RuntimeOptions.set("MaxHeapSize", xmX);
-+            /*
-+             * LW: the heap starts at 128 MB and the default policy only grows the young generation once half of
-+             * the time is spent in GC (AdaptiveCollectionPolicy2.GC_TIME_RATIO), which cost a third of the run
-+             * time of large AIs. Not copied to compilation isolates. Address space, not committed memory: only
-+             * the young generation (a third) is filled before the first collection.
-+             */
-+            RuntimeOptions.set("MinHeapSize", Math.min(xmX / 5 * 2, 1_000_000_000L));
-         }
-         Enum<?> untrustedCodePolicy = engineOptionValues.get(PolyglotIsolateAccessor.ENGINE.getUntrustedCodeMitigationOption());
-         if (PolyglotIsolateAccessor.ENGINE.isUntrustedCodeMitigationPolicySoftware(untrustedCodePolicy)) {

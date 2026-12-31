@@ -38,17 +38,18 @@ index 3f2f7c4..593ce2b 100644
      private static int digitValue(char ch) {
          if (ch >= '0' && ch <= '9') {
              return ch - '0';
-diff --git a/graalpython/com.oracle.graal.python.pegparser/src/com/oracle/graal/python/pegparser/sst/ExprTy.java b/graalpython/com.oracle.graal.python.pegparser/src/com/oracle/graal/python/pegparser/sst/ExprTy.java
-index 6e3e377..cb9ef51 100644
---- a/graalpython/com.oracle.graal.python.pegparser/src/com/oracle/graal/python/pegparser/sst/ExprTy.java
-+++ b/graalpython/com.oracle.graal.python.pegparser/src/com/oracle/graal/python/pegparser/sst/ExprTy.java
-@@ -49,6 +49,16 @@ import com.oracle.graal.python.pegparser.tokenizer.SourceRange;
+diff --git a/graalpython/com.oracle.graal.python.pegparser/src/com/oracle/graal/python/pegparser/sst/SSTNode.java b/graalpython/com.oracle.graal.python.pegparser/src/com/oracle/graal/python/pegparser/sst/SSTNode.java
+index 502cd3d..9566561 100644
+--- a/graalpython/com.oracle.graal.python.pegparser/src/com/oracle/graal/python/pegparser/sst/SSTNode.java
++++ b/graalpython/com.oracle.graal.python.pegparser/src/com/oracle/graal/python/pegparser/sst/SSTNode.java
+@@ -45,6 +45,17 @@ import com.oracle.graal.python.pegparser.tokenizer.SourceRange;
  
- public abstract class ExprTy extends SSTNode {
+ public abstract class SSTNode {
  
 +    /**
-+     * Leek Wars: operations of this node, set by AstOptimizer on a node that replaces others: folding does not
-+     * change what the player pays. 0: a node of the source, one operation.
++     * Leek Wars: operations of this expression, set by AstOptimizer on a node that replaces others: folding does not
++     * change what the player pays. 0: a node of the source, one operation. Here and not in ExprTy, which the build
++     * generates.
 +     */
 +    public int lwOperations;
 +
@@ -56,9 +57,9 @@ index 6e3e377..cb9ef51 100644
 +        return lwOperations == 0 ? 1 : lwOperations;
 +    }
 +
-     ExprTy(SourceRange sourceRange) {
-         super(sourceRange);
-     }
+     protected final SourceRange sourceRange;
+ 
+     public SSTNode(SourceRange sourceRange) {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/PythonLanguage.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/PythonLanguage.java
 index 90cdb6b..99e4379 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/PythonLanguage.java
@@ -733,7 +734,7 @@ index 23fcc2a..848c853 100644
  
          private static int isEqual(int i, byte[] haystack, byte[] needle, int len2) {
 diff --git a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/HashingStorageNodes.java b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/HashingStorageNodes.java
-index 6a4992c..dc083a1 100644
+index 6a4992c..1a99dc9 100644
 --- a/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/HashingStorageNodes.java
 +++ b/graalpython/com.oracle.graal.python/src/com/oracle/graal/python/builtins/objects/common/HashingStorageNodes.java
 @@ -76,6 +76,7 @@ import com.oracle.graal.python.nodes.attributes.ReadAttributeFromPythonObjectNod
@@ -744,7 +745,25 @@ index 6a4992c..dc083a1 100644
  import com.oracle.truffle.api.CompilerAsserts;
  import com.oracle.truffle.api.CompilerDirectives;
  import com.oracle.truffle.api.CompilerDirectives.ValueType;
-@@ -1352,6 +1353,7 @@ public class HashingStorageNodes {
+@@ -1331,9 +1332,15 @@ public class HashingStorageNodes {
+     @GenerateCached(false)
+     @ImportStatic({PGuards.class})
+     public abstract static class HashingStorageForEach extends Node {
+-        @SuppressWarnings("unchecked")
+         public static <T> T executeUncached(HashingStorage storage, HashingStorageForEachCallback<T> callback, T accumulator) {
+-            return (T) HashingStorageForEachNodeGen.getUncached().executeUntyped(null, null, storage, (HashingStorageForEachCallback<Object>) callback, accumulator);
++            // Leek Wars : pas de lwCharge ici. Ces parcours sont internes (sous-classes d'un type, dont le GC change le
++            // nombre) : definir une classe coutait une operation par sous-classe d'object, jamais le meme compte.
++            T result = accumulator;
++            HashingStorageIterator it = HashingStorageGetIterator.executeUncached(storage);
++            while (HashingStorageIteratorNext.executeUncached(storage, it)) {
++                result = callback.execute(null, null, storage, it, result);
++            }
++            return result;
+         }
+ 
+         @SuppressWarnings("unchecked")
+@@ -1352,6 +1359,7 @@ public class HashingStorageNodes {
                          @Cached InlinedLoopConditionProfile loopProfile) {
              int loopCount = 0;
              Object accumulator = accumulatorIn;
@@ -752,7 +771,7 @@ index 6a4992c..dc083a1 100644
              try {
                  HashingStorageIterator aIter = getIter.execute(inliningTarget, storage);
                  while (loopProfile.profile(inliningTarget, iterNext.execute(inliningTarget, storage, aIter))) {
-@@ -1359,6 +1361,8 @@ public class HashingStorageNodes {
+@@ -1359,6 +1367,8 @@ public class HashingStorageNodes {
                          loopCount++;
                      }
                      accumulator = callback.execute(frame, callbackInliningTarget, storage, aIter, accumulator);
